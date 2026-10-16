@@ -36,6 +36,7 @@ func main() {
 	tlsCert := flag.String("tls-cert", "", "PEM certificate chain for -tls-listen")
 	tlsKey := flag.String("tls-key", "", "PEM private key for -tls-listen")
 	jobsPath := flag.String("jobs", "", "print ledger with filament and power costs (default: jobs.json next to -profiles)")
+	capture := flag.String("capture", "", "printer AI capture BMP served at /api/camera/capture.jpg (default: the printer's own path)")
 	flag.Parse()
 
 	logger := log.New(os.Stderr, "k2ctl ", log.LstdFlags)
@@ -67,7 +68,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           (&api.Server{Store: store, CX: cxc, Moon: mc, Catalog: cat, Bays: bays, Jobs: ledger, WebDir: *webDir, Version: version, Log: logger}).Handler(),
+		Handler:           (&api.Server{Store: store, CX: cxc, Moon: mc, Catalog: cat, Bays: bays, Jobs: ledger, CapturePath: *capture, WebDir: *webDir, Version: version, Log: logger}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	var tlsSrv *http.Server

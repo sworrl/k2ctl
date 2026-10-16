@@ -14,6 +14,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -34,11 +35,18 @@ type Server struct {
 	Moon    *moonraker.Client
 	Catalog *profiles.Catalog
 	Bays    *profiles.Bays // per-bay overrides (multi-color spools); may be nil
-	Jobs    *jobs.Ledger   // print ledger with costs; may be nil
-	WebDir  string
-	Version string
-	Log     *log.Logger
-	up      websocket.Upgrader
+
+	lightMu     sync.Mutex
+	lightLevel  float64       // last level we set (0..1); a fade starts from here
+	lightKnown  bool          // lightLevel read from the printer at least once
+	lightCancel chan struct{} // closes to stop a fade in progress
+	Jobs        *jobs.Ledger  // print ledger with costs; may be nil
+	// CapturePath overrides where the printer AI's capture BMP is read from (tests, desktop runs).
+	CapturePath string
+	WebDir      string
+	Version     string
+	Log         *log.Logger
+	up          websocket.Upgrader
 }
 
 func (s *Server) Handler() http.Handler {
@@ -53,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/print/{action}", s.printAction)
 	mux.HandleFunc("POST /api/light", s.light)
 	mux.HandleFunc("POST /api/camera/offer", s.cameraOffer)
+	mux.HandleFunc("GET /api/camera/capture.jpg", s.cameraCapture)
 	mux.HandleFunc("GET /api/fans", s.getFans)
 	mux.HandleFunc("POST /api/fans", s.setFans)
 	mux.HandleFunc("POST /api/fans/recommended", s.fansRecommended)
@@ -400,18 +409,117 @@ func (s *Server) printAction(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) light(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		On *bool `json:"on"`
+		On     *bool    `json:"on"`
+		Level  *float64 `json:"level"`   // 0..1 brightness when on (default 1)
+		RampMS *int     `json:"ramp_ms"` // fade time (default 800, 0 = switch at once)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.On == nil {
 		fail(w, 400, fmt.Errorf("body must be {\"on\":true|false}"))
 		return
 	}
-	if err := s.CX.SetLight(*body.On); err != nil {
-		fail(w, 502, err)
-		return
+	level, ramp := 1.0, 800*time.Millisecond
+	if body.Level != nil {
+		level = math.Max(0, math.Min(1, *body.Level))
+	}
+	if body.RampMS != nil {
+		ramp = time.Duration(max(0, min(*body.RampMS, 10000))) * time.Millisecond
+	}
+	target := 0.0
+	if *body.On {
+		target = level
+	}
+	if err := s.fadeLight(target, ramp); err != nil {
+		// No Moonraker (or no LED pin): fall back to the device socket's plain on/off.
+		if err2 := s.CX.SetLight(*body.On); err2 != nil {
+			fail(w, 502, fmt.Errorf("light: %v; device socket: %v", err, err2))
+			return
+		}
 	}
 	s.Store.Update(func(st *state.Status) { st.Light = *body.On })
-	writeJSON(w, 200, map[string]bool{"ok": true, "on": *body.On})
+	writeJSON(w, 200, map[string]any{"ok": true, "on": *body.On, "level": target, "ramp_ms": ramp.Milliseconds()})
+}
+
+// ledDuty reads the chamber light's current duty (0..1) from Klipper through Moonraker.
+func (s *Server) ledDuty() (float64, error) {
+	hc := &http.Client{Timeout: 3 * time.Second}
+	resp, err := hc.Get(s.Moon.Base() + "/printer/objects/query?output_pin%20LED")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Result struct {
+			Status map[string]struct {
+				Value float64 `json:"value"`
+			} `json:"status"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return 0, err
+	}
+	pin, ok := out.Result.Status["output_pin LED"]
+	if !ok {
+		return 0, fmt.Errorf("no output_pin LED")
+	}
+	return pin.Value, nil
+}
+
+// The chamber light is `output_pin LED`, a software-PWM pin (pwm: True, 10 ms cycle), so it dims.
+// fadeLight ramps it from its last known level to target through SET_PIN steps sent from here,
+// never with G4 in the gcode stream (that would stall a running print). Brightness is perceptual:
+// the duty is level^2.2, so the fade looks even instead of jumping at the dark end. A new request
+// cancels a fade in progress. Returns once the first step went through.
+func (s *Server) fadeLight(target float64, ramp time.Duration) error {
+	s.lightMu.Lock()
+	if s.lightCancel != nil {
+		close(s.lightCancel)
+	}
+	cancel := make(chan struct{})
+	s.lightCancel = cancel
+	if !s.lightKnown {
+		if duty, err := s.ledDuty(); err == nil {
+			s.lightLevel, s.lightKnown = math.Pow(duty, 1/2.2), true
+		}
+	}
+	from := s.lightLevel
+	s.lightMu.Unlock()
+
+	set := func(level float64) error {
+		duty := math.Pow(level, 2.2)
+		if err := s.Moon.GCode(fmt.Sprintf("SET_PIN PIN=LED VALUE=%.3f", duty)); err != nil {
+			return err
+		}
+		s.lightMu.Lock()
+		s.lightLevel, s.lightKnown = level, true
+		s.lightMu.Unlock()
+		return nil
+	}
+	steps := int(ramp / (40 * time.Millisecond)) // 25 steps a second
+	if steps < 1 || math.Abs(target-from) < 0.01 {
+		return set(target)
+	}
+	if err := set(from + (target-from)/float64(steps)); err != nil {
+		return err
+	}
+	go func() {
+		t := time.NewTicker(ramp / time.Duration(steps))
+		defer t.Stop()
+		for i := 2; i <= steps; i++ {
+			select {
+			case <-cancel:
+				return
+			case <-t.C:
+			}
+			// ease in-out so the start and end are soft
+			k := float64(i) / float64(steps)
+			k = k * k * (3 - 2*k)
+			if err := set(from + (target-from)*k); err != nil {
+				s.Log.Printf("light fade: %v", err)
+				return
+			}
+		}
+	}()
+	return nil
 }
 
 func (s *Server) gcode(w http.ResponseWriter, r *http.Request) {
