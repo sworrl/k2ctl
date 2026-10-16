@@ -1,0 +1,4 @@
+openk2 klipper-check (read only, nothing is changed)
+  k2core_hook.cfg: included: in printer.cfg, Klipper loads it at the next power cycle
+  k2cam.cfg: included: in printer.cfg, Klipper loads it at the next power cycle
+  k2cam-m5001.cfg: conflict: the stock Creality Klipper modules are loaded (box), and they define M5001. Never include this with them.

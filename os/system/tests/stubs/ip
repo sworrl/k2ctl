@@ -1,0 +1,10 @@
+#!/bin/sh
+# ip stand-in: route table in $OPENK2_ROOT/.routes (only "route show/add/del unreachable").
+R=${OPENK2_ROOT:?}
+db="$R/.routes"; touch "$db"
+[ "$1" = route ] || exit 1
+case "$2" in
+  show) cat "$db" ;;
+  add) a=${4%/32}; grep -qx "$3 $a" "$db" && { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$3 $a" >> "$db" ;;
+  del) a=${4%/32}; grep -qx "$3 $a" "$db" || exit 2; grep -vx "$3 $a" "$db" > "$db.t"; mv "$db.t" "$db" ;;
+esac

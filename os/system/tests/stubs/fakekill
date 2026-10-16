@@ -1,0 +1,5 @@
+#!/bin/sh
+# kill stand-in: "kills" a fake process by removing its /proc entry.
+R=${OPENK2_ROOT:?}
+echo "kill $*" >> "$R/.killlog"
+for a in "$@"; do case "$a" in -*) ;; *) rm -rf "$R/proc/$a" ;; esac; done

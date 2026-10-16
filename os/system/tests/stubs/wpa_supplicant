@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "wpa_supplicant $*" >> "${OPENK2_ROOT:?}/.netlog"

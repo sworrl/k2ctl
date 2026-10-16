@@ -1,0 +1,18 @@
+#!/bin/sh
+# uci stand-in: flat key=value store in $OPENK2_ROOT/.uci, enough for system.ntp.
+R=${OPENK2_ROOT:?}
+db="$R/.uci"; touch "$db"
+[ "$1" = -q ] && shift
+cmd=$1; arg=$2
+key=${arg%%=*}; val=${arg#*=}
+get() { grep "^$1=" "$db" | head -n 1 | cut -d= -f2-; }
+has() { grep -q "^$1=" "$db"; }
+drop() { grep -v "^$1=" "$db" | grep -v "^$1\." > "$db.t"; mv "$db.t" "$db"; }
+case "$cmd" in
+  get) has "$key" || exit 1; get "$key" ;;
+  set) drop "$key"; echo "$key=$val" >> "$db" ;;
+  delete) has "$key" || exit 1; drop "$key" ;;
+  add_list) old=$(get "$key"); grep -v "^$key=" "$db" > "$db.t"; mv "$db.t" "$db"; echo "$key=${old:+$old }$val" >> "$db" ;;
+  commit) echo "commit $arg" >> "$R/.ucilog" ;;
+  *) exit 1 ;;
+esac

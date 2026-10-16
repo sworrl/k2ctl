@@ -1,0 +1,148 @@
+openk2: dry run, nothing is changed. Every action is printed with DRYRUN +.
+2026-10-16 03:52:42 [switch] Moonraker print_stats.state = standby, ok to go on
+2026-10-16 03:52:43 [switch] starting switch (mode now: stock). Keepers: klippy=4000100 moonraker=4000101 k2ctl=4000102
+2026-10-16 03:52:45 [switch] DRYRUN + write /mnt/UDISK/openk2/state/enabled.before (mode 644):
+        | device_manager refresh_device_status adbd webrtc mdns app
+2026-10-16 03:52:45 [switch] DRYRUN + write /mnt/UDISK/openk2/state/mode (mode 644):
+        | open
+2026-10-16 03:52:45 [switch] step 1/5: stock autostart off
+2026-10-16 03:52:46 [switch] DRYRUN + /etc/init.d/app disable
+2026-10-16 03:52:46 [switch] DRYRUN + /etc/init.d/webrtc disable
+2026-10-16 03:52:47 [switch] DRYRUN + /etc/init.d/device_manager disable
+2026-10-16 03:52:48 [switch] DRYRUN + /etc/init.d/refresh_device_status disable
+2026-10-16 03:52:49 [switch] DRYRUN + /etc/init.d/adbd disable
+2026-10-16 03:52:49 [switch] step 2/5: stop the stock userland, watchdog first
+2026-10-16 03:52:50 [switch] DRYRUN + /etc/init.d/app stop
+2026-10-16 03:52:50 [switch] stopping /usr/bin/Monitor (pid 4000001)
+2026-10-16 03:52:50 [switch] DRYRUN + kill -KILL 4000001
+2026-10-16 03:52:51 [switch] DRYRUN + /etc/init.d/webrtc stop
+2026-10-16 03:52:51 [switch] DRYRUN + /usr/bin/report.sh stop
+2026-10-16 03:52:51 [switch] DRYRUN + /etc/init.d/device_manager stop
+2026-10-16 03:52:51 [switch] DRYRUN + /etc/init.d/adbd stop
+2026-10-16 03:52:52 [switch] DRYRUN + install -m 644 /mnt/UDISK/openk2/etc/61-openk2-camera /etc/hotplug.d/usb/61-openk2-camera
+2026-10-16 03:52:52 [switch] stopping /usr/bin/Monitor (pid 4000001)
+2026-10-16 03:52:52 [switch] DRYRUN + kill -KILL 4000001
+2026-10-16 03:52:53 [switch] stopping /usr/bin/master-server (pid 4000002)
+2026-10-16 03:52:53 [switch] DRYRUN + kill -TERM 4000002
+2026-10-16 03:52:53 [switch] stopping /usr/bin/wifi-server (pid 4000003)
+2026-10-16 03:52:54 [switch] DRYRUN + kill -TERM 4000003
+2026-10-16 03:52:54 [switch] stopping /usr/bin/audio-server (pid 4000004)
+2026-10-16 03:52:54 [switch] DRYRUN + kill -TERM 4000004
+2026-10-16 03:52:55 [switch] stopping /usr/bin/app-server (pid 4000005)
+2026-10-16 03:52:55 [switch] DRYRUN + kill -TERM 4000005
+2026-10-16 03:52:56 [switch] stopping /usr/bin/display-server (pid 4000006)
+2026-10-16 03:52:56 [switch] DRYRUN + kill -TERM 4000006
+2026-10-16 03:52:56 [switch] stopping /usr/bin/upgrade-server (pid 4000007)
+2026-10-16 03:52:57 [switch] DRYRUN + kill -TERM 4000007
+2026-10-16 03:52:57 [switch] stopping /usr/bin/web-server (pid 4000008)
+2026-10-16 03:52:57 [switch] DRYRUN + kill -TERM 4000008
+2026-10-16 03:52:58 [switch] stopping /usr/bin/webrtc (pid 4000009)
+2026-10-16 03:52:58 [switch] DRYRUN + kill -TERM 4000009
+2026-10-16 03:52:59 [switch] stopping /usr/bin/log_main (pid 4000010)
+2026-10-16 03:52:59 [switch] DRYRUN + kill -TERM 4000010
+2026-10-16 03:52:59 [switch] stopping /usr/bin/device_manager (pid 4000011)
+2026-10-16 03:52:59 [switch] DRYRUN + kill -TERM 4000011
+2026-10-16 03:53:00 [switch] stopping /usr/bin/cam_app (pid 4000012)
+2026-10-16 03:53:00 [switch] DRYRUN + kill -TERM 4000012
+2026-10-16 03:53:01 [switch] stopping /usr/bin/webrtc_local (pid 4000013)
+2026-10-16 03:53:01 [switch] DRYRUN + kill -TERM 4000013
+2026-10-16 03:53:01 [switch] stopping /bin/adbd (pid 4000014)
+2026-10-16 03:53:01 [switch] DRYRUN + kill -TERM 4000014
+2026-10-16 03:53:02 [switch] waiting 0s (one Monitor cycle is about 12.5 s) to make sure nothing restarts them
+2026-10-16 03:53:02 [switch] DRYRUN + sleep 0, then stop anything that came back (not checked in a dry run)
+2026-10-16 03:53:02 [switch] stock userland stopped and staying stopped
+2026-10-16 03:53:02 [switch] step 3/5: no-cloud and NTP
+2026-10-16 03:53:03 [switch] DRYRUN + write /etc/hosts (mode 644):
+        | 127.0.0.1 localhost
+        | ::1 localhost ip6-localhost ip6-loopback
+        | # >>> openk2 no-cloud (removed by openk2 revert)
+        | 0.0.0.0 mqtt.crealitycloud.com
+        | :: mqtt.crealitycloud.com
+        | 0.0.0.0 mqtt.crealitycloud.cn
+        | :: mqtt.crealitycloud.cn
+        | 0.0.0.0 pre-tb-iot.crealitycloud.com
+        | :: pre-tb-iot.crealitycloud.com
+        | 0.0.0.0 api.crealitycloud.com
+        | :: api.crealitycloud.com
+        | 0.0.0.0 api.crealitycloud.cn
+        | :: api.crealitycloud.cn
+        | 0.0.0.0 admin-pre.crealitycloud.com
+        | :: admin-pre.crealitycloud.com
+        | 0.0.0.0 admin-pre.crealitycloud.cn
+        | :: admin-pre.crealitycloud.cn
+        | 0.0.0.0 api-dev.crealitycloud.cn
+        | :: api-dev.crealitycloud.cn
+        | 0.0.0.0 pic2-creality.oss-accelerate.aliyuncs.com
+        | :: pic2-creality.oss-accelerate.aliyuncs.com
+        | 0.0.0.0 oss-us-east-1.aliyuncs.com
+        | :: oss-us-east-1.aliyuncs.com
+        | 0.0.0.0 oss-cn-hangzhou.aliyuncs.com
+        | :: oss-cn-hangzhou.aliyuncs.com
+        | 0.0.0.0 pic-cdn.creality.com
+        | :: pic-cdn.creality.com
+        | 0.0.0.0 pic2-cdn.creality.com
+        | :: pic2-cdn.creality.com
+        | 0.0.0.0 pic-cdn-dev.creality.com
+        | :: pic-cdn-dev.creality.com
+        | 0.0.0.0 file2-cdn.creality.com
+        | :: file2-cdn.creality.com
+        | 0.0.0.0 qr.creality.com
+        | :: qr.creality.com
+        | 0.0.0.0 www.crealitycloud.cn
+        | :: www.crealitycloud.cn
+        | 0.0.0.0 devdata.cxswyjy.com
+        | :: devdata.cxswyjy.com
+        | 0.0.0.0 icanhazip.com
+        | :: icanhazip.com
+        | 0.0.0.0 ident.me
+        | :: ident.me
+        | 0.0.0.0 ifconfig.me
+        | :: ifconfig.me
+        | 0.0.0.0 api.ipify.org
+        | :: api.ipify.org
+        | 0.0.0.0 ip.42.pl
+        | :: ip.42.pl
+        | 0.0.0.0 ipinfo.io
+        | :: ipinfo.io
+        | 0.0.0.0 ipecho.net
+        | :: ipecho.net
+        | # <<< openk2 no-cloud
+2026-10-16 03:53:08 [switch] DRYRUN + write /etc/nsswitch.conf (mode 644):
+        | hosts: files dns
+2026-10-16 03:53:09 [switch] DRYRUN + write /mnt/UDISK/openk2/state/nsswitch (mode 644):
+        | created
+2026-10-16 03:53:09 [switch] DRYRUN + ip route add unreachable 172.23.88.101/32
+2026-10-16 03:53:10 [switch] DRYRUN + ip route add unreachable 47.253.214.226/32
+2026-10-16 03:53:10 [switch] DRYRUN + write /mnt/UDISK/openk2/state/routes (mode 644):
+        | 172.23.88.101 47.253.214.226
+2026-10-16 03:53:11 [switch] DRYRUN + iptables -N OPENK2_NOCLOUD
+2026-10-16 03:53:11 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 172.23.88.101 -j REJECT
+2026-10-16 03:53:11 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 47.253.214.226 -j REJECT
+2026-10-16 03:53:11 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 127.0.0.0/8 -j RETURN
+2026-10-16 03:53:12 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 10.0.0.0/8 -j RETURN
+2026-10-16 03:53:12 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 172.16.0.0/12 -j RETURN
+2026-10-16 03:53:12 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 192.168.0.0/16 -j RETURN
+2026-10-16 03:53:12 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -d 169.254.0.0/16 -j RETURN
+2026-10-16 03:53:12 [switch] DRYRUN + iptables -A OPENK2_NOCLOUD -p tcp --dport 1883 -j REJECT
+2026-10-16 03:53:13 [switch] DRYRUN + iptables -I OUTPUT 1 -j OPENK2_NOCLOUD
+2026-10-16 03:53:15 [switch] DRYRUN + write /mnt/UDISK/openk2/state/ntp (mode 644):
+        | NTP_SECTION='1'
+        | NTP_SERVERS='ntp5.aliyun.com 0.openwrt.pool.ntp.org 0.cn.pool.ntp.org'
+        | NTP_USE_DHCP=''
+        | NTP_ENABLED='1'
+2026-10-16 03:53:16 [switch] DRYRUN + uci -q delete system.ntp.server
+2026-10-16 03:53:16 [switch] DRYRUN + uci add_list system.ntp.server=0.pool.ntp.org
+2026-10-16 03:53:16 [switch] DRYRUN + uci add_list system.ntp.server=1.pool.ntp.org
+2026-10-16 03:53:16 [switch] DRYRUN + uci add_list system.ntp.server=2.pool.ntp.org
+2026-10-16 03:53:16 [switch] DRYRUN + uci set system.ntp.use_dhcp=0
+2026-10-16 03:53:16 [switch] DRYRUN + uci set system.ntp.enabled=1
+2026-10-16 03:53:17 [switch] DRYRUN + uci commit system
+2026-10-16 03:53:17 [switch] DRYRUN + /etc/init.d/sysntpd restart
+2026-10-16 03:53:17 [switch] step 4/5: start ours
+2026-10-16 03:53:17 [switch] wpa_supplicant already running
+2026-10-16 03:53:17 [switch] DRYRUN + udhcpc -b -i wlan0
+2026-10-16 03:53:18 [switch] DRYRUN + /etc/init.d/openk2 enable
+2026-10-16 03:53:18 [switch] DRYRUN + /etc/init.d/openk2 start
+2026-10-16 03:53:18 [switch] step 5/5: checks
+2026-10-16 03:53:19 [switch] Klipper, Moonraker and k2ctl untouched (klippy=4000100 moonraker=4000101 k2ctl=4000102)
+2026-10-16 03:53:19 [switch] switch done. Back to stock: openk2 revert

@@ -1,0 +1,12 @@
+# openk2: keeps the stock camera pair (cam_app, webrtc_local) off the camera while the open
+# userland runs, so k2cam gets /dev/video0. Runs after the stock 60-v4l, which stays as it is
+# (it still makes the main-video0 link). Inert in stock mode. `openk2 revert` deletes this file.
+# Sourced by hotplug-call in a subshell, so no exit here.
+case "$ACTION" in
+    add|bind)
+        if [ -x /mnt/UDISK/openk2/bin/openk2 ] && [ -x /mnt/UDISK/openk2/bin/k2cam ] &&
+            [ "$(cat /mnt/UDISK/openk2/state/mode 2>/dev/null)" = open ]; then
+            /mnt/UDISK/openk2/bin/openk2 camera-guard </dev/null >/dev/null 2>&1 &
+        fi
+        ;;
+esac

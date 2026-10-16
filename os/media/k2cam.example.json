@@ -1,0 +1,41 @@
+{
+  "listen": ":8000",
+  "devices": ["/dev/v4l/by-id/main-video0", "/dev/video0"],
+  "width": 1280,
+  "height": 720,
+  "fps": 15,
+
+  "rtsp": ":8554",
+  "rtsp_udp_rtp": ":8556",
+  "rtsp_udp_rtcp": ":8557",
+
+  "webrtc_max_sessions": 8,
+  "webrtc_connect_timeout_s": 15,
+  "webrtc_udp_ports": "",
+  "webrtc_mdns": false,
+  "webrtc_interfaces": [],
+
+  "allow": ["private"],
+  "cors_origin": "*",
+  "token": "",
+  "http_max_streams": 4,
+
+  "ffmpeg": "auto",
+  "screen": true,
+  "screen_smooth_cpu_cap": 40,
+
+  "timelapse_dir": "/mnt/UDISK/timelapse",
+  "timelapse_fps": 30,
+  "timelapse_keep_raw": false,
+  "timelapse_min_free_mb": 200,
+
+  "moonraker_url": "ws://127.0.0.1:7125/websocket",
+  "moonraker_api_key": "",
+  "auto_timelapse": true,
+  "layer_frames": true,
+  "render_on_cancel": true,
+
+  "pid_file": "",
+  "stall_timeout_s": 5,
+  "wedge_timeout_s": 30
+}

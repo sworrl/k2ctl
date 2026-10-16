@@ -1,0 +1,1317 @@
+#!/bin/sh
+# openk2: install, switch to, and revert from the open userland on the Creality K2.
+#
+#   openk2 install [BUNDLE_DIR]   copy binaries and configs to /mnt/UDISK/openk2, add /etc/init.d/openk2
+#   openk2 switch                 stop the stock userland and its autostart, block the cloud, start ours
+#   openk2 revert                 the exact opposite of switch, back to stock
+#   openk2 status                 show what is running and what is changed
+#   openk2 uninstall              revert if needed, then remove everything install added
+#   openk2 klipper-check          report whether the optional Klipper includes can be enabled
+#   openk2 klipper-enable NAME..  add [include NAME.cfg] (k2core_hook, k2cam, k2cam-m5001; all = first two)
+#   openk2 klipper-disable NAME.. remove it again. Both take effect at the next power cycle.
+#
+# Runs on the printer (OpenWrt 21.02, busybox ash, procd). Every step is idempotent and logged to
+# /mnt/UDISK/openk2/log/openk2.log. install, switch, revert and uninstall refuse to run while
+# Moonraker reports a print running or paused. Klipper, Moonraker and k2ctl are never stopped.
+#
+# Environment:
+#   OPENK2_DRYRUN=1      print every action instead of doing it (checks still read the system)
+#   OPENK2_ASSUME_IDLE=1 go on when Moonraker does not answer at all (never when it says printing)
+#   OPENK2_ROOT=DIR      treat DIR as / (tests on a fake printer tree)
+# Settings live in /mnt/UDISK/openk2/etc/openk2.conf (see openk2.conf.example).
+
+R="${OPENK2_ROOT:-}"
+DRYRUN="${OPENK2_DRYRUN:-0}"
+
+# Paths as the printer sees them (process command lines, symlink targets).
+P_DIR=/mnt/UDISK/openk2
+P_BIN=$P_DIR/bin
+# The same paths for file operations (prefixed with the test root, if any).
+DIR="$R$P_DIR"
+BIN="$DIR/bin"
+ETC="$DIR/etc"
+STATE="$DIR/state"
+ORIG="$STATE/orig"
+KLIB="$DIR/klipper"
+KCFG="$R/mnt/UDISK/printer_data/config"
+PRINTER_CFG="$KCFG/printer.cfg"
+LOGFILE="$DIR/log/openk2.log"
+CONF="$ETC/openk2.conf"
+INITD="$R/etc/init.d"
+PROC="$R/proc"
+LOCK="$R/tmp/openk2.lock"
+
+[ -f "$CONF" ] && . "$CONF"
+
+: "${OPENK2_MOONRAKER:=http://127.0.0.1:7125}"
+: "${OPENK2_PYTHON:=}"
+: "${OPENK2_NTP_SERVERS:=0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org}"
+: "${OPENK2_NTP_USE_DHCP:=0}"
+: "${OPENK2_NOCLOUD:=1}"
+: "${OPENK2_EXTRA_HOSTS:=}"
+: "${OPENK2_BLOCK_IPS:=172.23.88.101 47.253.214.226}"
+: "${OPENK2_BLOCK_MQTT:=1}"
+: "${OPENK2_ADB:=off}"
+: "${OPENK2_STOP_MDNS:=0}"
+: "${OPENK2_WIFI:=auto}"
+: "${OPENK2_SETTLE:=15}"
+: "${OPENK2_KILL:=kill}"
+
+# Cloud hosts from docs/cleanroom/network-cloud.md section 11 and camera-ai.md section 8.
+CLOUD_HOSTS="
+mqtt.crealitycloud.com mqtt.crealitycloud.cn pre-tb-iot.crealitycloud.com
+api.crealitycloud.com api.crealitycloud.cn
+admin-pre.crealitycloud.com admin-pre.crealitycloud.cn api-dev.crealitycloud.cn
+pic2-creality.oss-accelerate.aliyuncs.com oss-us-east-1.aliyuncs.com oss-cn-hangzhou.aliyuncs.com
+pic-cdn.creality.com pic2-cdn.creality.com pic-cdn-dev.creality.com file2-cdn.creality.com
+qr.creality.com www.crealitycloud.cn
+devdata.cxswyjy.com
+icanhazip.com ident.me ifconfig.me api.ipify.org ip.42.pl ipinfo.io ipecho.net
+"
+HOSTS_BEGIN="# >>> openk2 no-cloud (removed by openk2 revert)"
+HOSTS_END="# <<< openk2 no-cloud"
+IPT_CHAIN=OPENK2_NOCLOUD
+
+# Every stock init script switch may turn off. revert turns back on the ones that were on.
+ALL_STOCK_SERVICES="device_manager refresh_device_status adbd webrtc mdns app"
+
+# Our daemons, started by /etc/init.d/openk2 when present in the bundle.
+OUR_DAEMONS="k2core k2screen k2cam"
+
+ACTION=-
+
+# ---------------------------------------------------------------- output
+
+# Show a line, with the test root (if any) cut out of paths so output reads like the printer's.
+show() {
+    if [ -n "$R" ]; then
+        printf '%s\n' "$1" | sed "s#$R##g"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+log() {
+    line="$(date '+%Y-%m-%d %H:%M:%S') [$ACTION] $*"
+    show "$line"
+    if [ "$DRYRUN" != 1 ] && [ -d "$DIR/log" ]; then
+        printf '%s\n' "$line" >> "$LOGFILE" 2>/dev/null
+    fi
+    if [ "$DRYRUN" != 1 ] && [ -z "$R" ] && command -v logger >/dev/null 2>&1; then
+        logger -t openk2 "[$ACTION] $*" 2>/dev/null
+    fi
+}
+
+warn() { log "WARNING: $*"; }
+
+# Collapse a list (pids, paths, words) onto one line with single spaces.
+flat() {
+    # shellcheck disable=SC2086
+    set -- $1
+    echo "$*"
+}
+
+die() {
+    log "ERROR: $1"
+    exit "${2:-1}"
+}
+
+# Run a command that changes something. In dry-run mode only print it.
+run() {
+    if [ "$DRYRUN" = 1 ]; then
+        log "DRYRUN + $*"
+        return 0
+    fi
+    log "+ $*"
+    "$@"
+}
+
+# write_file DEST MODE, content on stdin. Written to a temp file and moved into place.
+write_file() {
+    wf_dest=$1
+    wf_mode=$2
+    if [ "$DRYRUN" = 1 ]; then
+        log "DRYRUN + write $wf_dest (mode $wf_mode):"
+        while IFS= read -r wf_l; do show "        | $wf_l"; done
+        return 0
+    fi
+    wf_tmp="$wf_dest.openk2-tmp.$$"
+    if ! { cat > "$wf_tmp" && chmod "$wf_mode" "$wf_tmp" && mv -f "$wf_tmp" "$wf_dest"; }; then
+        rm -f "$wf_tmp"
+        die "could not write $wf_dest"
+    fi
+    log "+ wrote $wf_dest"
+}
+
+same_file() {
+    [ -f "$1" ] && [ -f "$2" ] || return 1
+    if command -v cmp >/dev/null 2>&1; then
+        cmp -s "$1" "$2"
+    else
+        [ "$(md5sum < "$1")" = "$(md5sum < "$2")" ]
+    fi
+}
+
+# copy_file SRC DEST MODE: copy only when different, through a temp file (safe for running binaries).
+copy_file() {
+    if same_file "$1" "$2"; then
+        log "unchanged: $2"
+        return 0
+    fi
+    if [ "$DRYRUN" = 1 ]; then
+        log "DRYRUN + install -m $3 $1 $2"
+        return 0
+    fi
+    cf_tmp="$2.openk2-tmp.$$"
+    if ! { cp "$1" "$cf_tmp" && chmod "$3" "$cf_tmp" && mv -f "$cf_tmp" "$2"; }; then
+        rm -f "$cf_tmp"
+        die "could not install $2"
+    fi
+    log "+ installed $2"
+}
+
+# ---------------------------------------------------------------- checks
+
+require_root() {
+    [ -n "$R" ] && return 0
+    [ "$(id -u)" = 0 ] || die "run as root on the printer"
+}
+
+require_installed() {
+    if [ ! -f "$BIN/openk2" ] || [ ! -f "$INITD/openk2" ]; then
+        die "not installed: run openk2 install first"
+    fi
+}
+
+find_python() {
+    for py in "$OPENK2_PYTHON" /usr/share/moonraker-env/bin/python /usr/share/klippy-env/bin/python python3 python; do
+        [ -n "$py" ] || continue
+        command -v "$py" >/dev/null 2>&1 && { echo "$py"; return 0; }
+    done
+    return 1
+}
+
+# Echo Moonraker's print_stats.state, or nothing if Moonraker does not answer.
+# The printer image has neither wget nor curl, so this uses Moonraker's own Python.
+print_state() {
+    ps_py=$(find_python) || return 1
+    "$ps_py" -c '
+import json, sys, urllib.request
+url = sys.argv[1].rstrip("/") + "/printer/objects/query?print_stats=state"
+try:
+    with urllib.request.urlopen(url, timeout=5) as r:
+        d = json.load(r)
+    print(d["result"]["status"]["print_stats"]["state"])
+except Exception:
+    sys.exit(1)
+' "$OPENK2_MOONRAKER" 2>/dev/null
+}
+
+# Refuse while a print is running or paused. Called before anything changes.
+require_idle() {
+    st=$(print_state)
+    case "$st" in
+        standby|complete|cancelled|error)
+            log "Moonraker print_stats.state = $st, ok to go on"
+            ;;
+        printing|paused)
+            die "a print is $st (Moonraker print_stats.state). Nothing was changed. Run this again when the printer is idle." 3
+            ;;
+        *)
+            if [ "${OPENK2_ASSUME_IDLE:-0}" = 1 ]; then
+                warn "Moonraker at $OPENK2_MOONRAKER did not answer. Going on because OPENK2_ASSUME_IDLE=1."
+            else
+                die "could not read print_stats.state from Moonraker at $OPENK2_MOONRAKER (got '$st'). Nothing was changed. If Moonraker is down and you are sure nothing is printing, run again with OPENK2_ASSUME_IDLE=1." 3
+            fi
+            ;;
+    esac
+}
+
+take_lock() {
+    [ "$DRYRUN" = 1 ] && return 0
+    mkdir -p "${LOCK%/*}" 2>/dev/null
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        die "another openk2 is running (if not, remove $LOCK)"
+    fi
+    trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+    trap 'exit 130' INT TERM
+    # An SSH drop must not stop a switch or revert halfway.
+    trap '' HUP
+}
+
+get_mode() {
+    if [ -f "$STATE/mode" ]; then
+        read -r gm < "$STATE/mode"
+        echo "$gm"
+    else
+        echo stock
+    fi
+}
+
+set_mode() {
+    [ "$(get_mode)" = "$1" ] && [ -f "$STATE/mode" ] && return 0
+    printf '%s\n' "$1" | write_file "$STATE/mode" 644
+}
+
+# ---------------------------------------------------------------- processes
+
+# pids_of PATH: pids whose executable is PATH. Exact match on the binary, never a substring, so this
+# never matches itself or an editor that has the path on its command line.
+pids_of() {
+    po_want=$1
+    po_base=${po_want##*/}
+    po_comm=$(printf '%.15s' "$po_base")
+    for po_d in "$PROC"/[0-9]*; do
+        [ -r "$po_d/comm" ] || continue
+        po_p=${po_d##*/}
+        [ "$po_p" = "$$" ] && continue
+        read -r po_c 2>/dev/null < "$po_d/comm" || continue
+        [ "$po_c" = "$po_comm" ] || continue
+        po_exe=$(readlink "$po_d/exe" 2>/dev/null)
+        po_a0=$(tr '\0' '\n' < "$po_d/cmdline" 2>/dev/null | head -n 1)
+        if [ "$po_exe" = "$po_want" ] || [ "$po_a0" = "$po_want" ] || [ "$po_a0" = "$po_base" ]; then
+            echo "$po_p"
+        fi
+    done
+}
+
+# pids_by_comm NAME [ARG]: pids with this process name, optionally with ARG somewhere on the command line.
+pids_by_comm() {
+    for pc_d in "$PROC"/[0-9]*; do
+        [ -r "$pc_d/comm" ] || continue
+        read -r pc_c 2>/dev/null < "$pc_d/comm" || continue
+        # shellcheck disable=SC2254 # $1 is a pattern on purpose (python*)
+        case "$pc_c" in $1) ;; *) continue ;; esac
+        if [ -n "$2" ]; then
+            case " $(tr '\0' ' ' < "$pc_d/cmdline" 2>/dev/null)" in *"$2"*) ;; *) continue ;; esac
+        fi
+        echo "${pc_d##*/}"
+    done
+}
+
+is_running() { [ -n "$(pids_of "$1")" ]; }
+
+# stop_path PATH [KILL]: TERM, wait up to 3 s, then KILL. With KILL, straight to SIGKILL.
+stop_path() {
+    sp_path=$1
+    case "$sp_path" in
+        *klipp*|*moonraker*|*k2ctl*|*dropbear*|*nginx*) die "refusing to stop $sp_path (protected)" ;;
+    esac
+    sp_pids=$(pids_of "$sp_path")
+    [ -n "$sp_pids" ] || return 0
+    sp_sig=TERM
+    [ "$2" = KILL ] && sp_sig=KILL
+    log "stopping $sp_path (pid $(flat "$sp_pids"))"
+    for p in $sp_pids; do
+        # shellcheck disable=SC2086
+        run $OPENK2_KILL -$sp_sig "$p"
+    done
+    [ "$DRYRUN" = 1 ] && return 0
+    for _ in 1 2 3; do
+        [ -z "$(pids_of "$sp_path")" ] && return 0
+        sleep 1
+    done
+    for p in $(pids_of "$sp_path"); do
+        # shellcheck disable=SC2086
+        run $OPENK2_KILL -KILL "$p"
+    done
+    sleep 1
+    [ -z "$(pids_of "$sp_path")" ] || warn "$sp_path is still running after SIGKILL"
+}
+
+camera_ours() { [ -x "$BIN/k2cam" ]; }
+
+# The stock processes switch stops, watchdog first. Monitor restarts the others by path
+# (core-ui.md section 8), so it has to be gone before the rest are stopped.
+stock_paths() {
+    echo /usr/bin/Monitor
+    echo /usr/bin/master-server /usr/bin/wifi-server /usr/bin/audio-server /usr/bin/app-server
+    echo /usr/bin/display-server /usr/bin/upgrade-server /usr/bin/web-server
+    echo /usr/bin/webrtc /usr/bin/log_main /usr/bin/device_manager
+    camera_ours && echo /usr/bin/cam_app /usr/bin/webrtc_local
+    [ "$OPENK2_ADB" = off ] && echo /bin/adbd /usr/bin/adbd
+    [ "$OPENK2_STOP_MDNS" = 1 ] && echo /usr/bin/mdns
+    return 0
+}
+
+stock_services() {
+    echo app webrtc device_manager refresh_device_status
+    [ "$OPENK2_ADB" = off ] && echo adbd
+    [ "$OPENK2_STOP_MDNS" = 1 ] && echo mdns
+    return 0
+}
+
+running_stock() {
+    for rs_p in $(stock_paths); do
+        is_running "$rs_p" && echo "$rs_p"
+    done
+}
+
+sweep_stock() {
+    for ss_p in $(stock_paths); do
+        if [ "$ss_p" = /usr/bin/Monitor ]; then
+            stop_path "$ss_p" KILL
+        else
+            stop_path "$ss_p"
+        fi
+    done
+}
+
+# Klipper, Moonraker and k2ctl must be untouched. Remember their pids and compare afterwards.
+keepers() {
+    kp_k=""
+    [ -f "$R/var/run/klippy.pid" ] && read -r kp_k < "$R/var/run/klippy.pid"
+    [ -n "$kp_k" ] && [ ! -d "$PROC/$kp_k" ] && kp_k="dead($kp_k)"
+    kp_m=$(pids_by_comm 'python*' moonraker.py | head -n 1)
+    kp_c=$(pids_of /mnt/UDISK/k2ctl/k2ctl | head -n 1)
+    echo "klippy=${kp_k:-none} moonraker=${kp_m:-none} k2ctl=${kp_c:-none}"
+}
+
+check_keepers() {
+    ck_now=$(keepers)
+    if [ "$ck_now" = "$1" ]; then
+        log "Klipper, Moonraker and k2ctl untouched ($ck_now)"
+    else
+        warn "Klipper/Moonraker/k2ctl pids changed: before [$1] after [$ck_now]. openk2 does not touch them; check logread and klippy.log."
+    fi
+}
+
+port_listening() {
+    pl_hex=$(printf '%04X' "$1")
+    for pl_f in "$PROC/net/tcp" "$PROC/net/tcp6"; do
+        [ -r "$pl_f" ] || continue
+        awk -v p=":$pl_hex" '$2 ~ (p "$") && $4 == "0A" { f = 1 } END { exit !f }' "$pl_f" && return 0
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------- init scripts
+
+svc_present() { [ -x "$INITD/$1" ]; }
+svc_enabled() { svc_present "$1" && "$INITD/$1" enabled >/dev/null 2>&1; }
+
+svc_disable() {
+    svc_present "$1" || { log "no $1 init script, skipping"; return 0; }
+    if svc_enabled "$1"; then
+        run "$INITD/$1" disable
+    else
+        log "autostart already off: $1"
+    fi
+}
+
+svc_enable() {
+    svc_present "$1" || { warn "no $1 init script to enable"; return 0; }
+    if svc_enabled "$1"; then
+        log "autostart already on: $1"
+    else
+        run "$INITD/$1" enable
+    fi
+}
+
+svc_stop() {
+    svc_present "$1" || return 0
+    run "$INITD/$1" stop || warn "$1 stop returned an error"
+}
+
+svc_start() {
+    svc_present "$1" || return 0
+    run "$INITD/$1" start || warn "$1 start returned an error"
+}
+
+# ---------------------------------------------------------------- no-cloud: hosts, nsswitch, routes, iptables
+
+hosts_block() {
+    echo "$HOSTS_BEGIN"
+    for h in $CLOUD_HOSTS $OPENK2_EXTRA_HOSTS; do
+        printf '0.0.0.0 %s\n:: %s\n' "$h" "$h"
+    done
+    echo "$HOSTS_END"
+}
+
+hosts_current_block() {
+    sed -n "/^$HOSTS_BEGIN\$/,/^$HOSTS_END\$/p" "$R/etc/hosts" 2>/dev/null
+}
+
+hosts_without_block() {
+    [ -f "$R/etc/hosts" ] || return 0
+    sed "/^$HOSTS_BEGIN\$/,/^$HOSTS_END\$/d" "$R/etc/hosts"
+}
+
+hosts_apply() {
+    if [ -L "$R/etc/hosts" ]; then
+        warn "/etc/hosts is a symlink, not changing it. Cloud hosts are blocked by routes and iptables only."
+        return 0
+    fi
+    if [ "$(hosts_current_block)" = "$(hosts_block)" ]; then
+        log "unchanged: /etc/hosts cloud block"
+        return 0
+    fi
+    { hosts_without_block; hosts_block; } | write_file "$R/etc/hosts" 644
+}
+
+hosts_remove() {
+    [ -n "$(hosts_current_block)" ] || { log "no cloud block in /etc/hosts"; return 0; }
+    hosts_without_block | write_file "$R/etc/hosts" 644
+}
+
+# glibc reads /etc/hosts before DNS only when nsswitch.conf says "files" first. With no
+# nsswitch.conf at all its default for hosts is DNS first, so the hosts block would be skipped.
+nsswitch_apply() {
+    ns="$R/etc/nsswitch.conf"
+    if [ ! -e "$ns" ]; then
+        printf 'hosts: files dns\n' | write_file "$ns" 644
+        printf 'created\n' | write_file "$STATE/nsswitch" 644
+    elif grep -Eq '^hosts:[[:space:]]+files' "$ns"; then
+        log "unchanged: nsswitch.conf already reads files first for hosts"
+    else
+        if [ ! -f "$ORIG/nsswitch.conf" ]; then
+            run cp -p "$ns" "$ORIG/nsswitch.conf"
+            printf 'backup\n' | write_file "$STATE/nsswitch" 644
+        fi
+        if grep -q '^hosts:' "$ns"; then
+            sed 's/^hosts:.*/hosts: files dns/' "$ns" | write_file "$ns" 644
+        else
+            { cat "$ns"; echo 'hosts: files dns'; } | write_file "$ns" 644
+        fi
+    fi
+    nss_found=0
+    for nss_f in "$R"/lib/libnss_files* "$R"/usr/lib/libnss_files*; do
+        [ -e "$nss_f" ] && nss_found=1
+    done
+    if [ "$nss_found" = 0 ]; then
+        warn "libnss_files not found in /lib or /usr/lib. The hosts block may not be used by glibc; routes and iptables still apply."
+    fi
+}
+
+nsswitch_remove() {
+    ns="$R/etc/nsswitch.conf"
+    [ -f "$STATE/nsswitch" ] || { log "nsswitch.conf was not changed by openk2"; return 0; }
+    read -r how < "$STATE/nsswitch"
+    case "$how" in
+        created) run rm -f "$ns" ;;
+        backup)
+            [ -f "$ORIG/nsswitch.conf" ] || die "backup $ORIG/nsswitch.conf is missing"
+            run cp -p "$ORIG/nsswitch.conf" "$ns"
+            run rm -f "$ORIG/nsswitch.conf"
+            ;;
+    esac
+    run rm -f "$STATE/nsswitch"
+}
+
+route_present() {
+    ip route show 2>/dev/null | grep -Eq "^unreachable $1(/32)?( |\$)"
+}
+
+# Unreachable routes make connects to these addresses fail at once (no long timeouts in callers
+# such as Klipper's load_ai.py). Not persistent: /etc/init.d/openk2 puts them back at boot.
+routes_apply() {
+    command -v ip >/dev/null 2>&1 || { warn "no ip command, cannot add routes"; return 0; }
+    applied=""
+    for a in $OPENK2_BLOCK_IPS; do
+        if route_present "$a"; then
+            log "unchanged: unreachable route for $a"
+        else
+            run ip route add unreachable "$a/32" || warn "could not add route for $a"
+        fi
+        applied="$applied $a"
+    done
+    if [ -f "$STATE/routes" ] && [ "$(cat "$STATE/routes")" = "${applied# }" ]; then
+        return 0
+    fi
+    printf '%s\n' "${applied# }" | write_file "$STATE/routes" 644
+}
+
+routes_remove() {
+    [ -f "$STATE/routes" ] || { log "no openk2 routes recorded"; return 0; }
+    if command -v ip >/dev/null 2>&1; then
+        read -r rr_list < "$STATE/routes"
+        for a in $rr_list; do
+            if route_present "$a"; then
+                run ip route del unreachable "$a/32" || warn "could not remove route for $a"
+            else
+                log "route for $a already gone"
+            fi
+        done
+    fi
+    run rm -f "$STATE/routes"
+}
+
+ipt_chain_exists() { iptables -n -L "$IPT_CHAIN" >/dev/null 2>&1; }
+
+# Second layer, only if the image has iptables (system-boot.md 7.1: no firewall config is set up).
+iptables_apply() {
+    # The K2 image has no iptables, nft, fw3 or fw4 (QUESTIONS.md S2). Kept for other images.
+    command -v iptables >/dev/null 2>&1 || { log "no iptables on this image (expected on the K2), using hosts and routes"; return 0; }
+    if ipt_chain_exists; then
+        run iptables -F "$IPT_CHAIN"
+    else
+        run iptables -N "$IPT_CHAIN" || { warn "iptables -N failed, skipping the iptables layer"; return 0; }
+    fi
+    for a in $OPENK2_BLOCK_IPS; do
+        run iptables -A "$IPT_CHAIN" -d "$a" -j REJECT || warn "iptables REJECT for $a failed"
+    done
+    if [ "$OPENK2_BLOCK_MQTT" = 1 ]; then
+        # Plain MQTT (1883) is allowed to the LAN only. The stock cloud link used it unencrypted.
+        for n in 127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16; do
+            run iptables -A "$IPT_CHAIN" -d "$n" -j RETURN
+        done
+        run iptables -A "$IPT_CHAIN" -p tcp --dport 1883 -j REJECT || warn "iptables MQTT rule failed"
+    fi
+    if iptables -C OUTPUT -j "$IPT_CHAIN" >/dev/null 2>&1; then
+        log "unchanged: OUTPUT jumps to $IPT_CHAIN"
+    else
+        run iptables -I OUTPUT 1 -j "$IPT_CHAIN"
+    fi
+}
+
+iptables_remove() {
+    command -v iptables >/dev/null 2>&1 || return 0
+    n=0
+    while iptables -C OUTPUT -j "$IPT_CHAIN" >/dev/null 2>&1 && [ $n -lt 10 ]; do
+        run iptables -D OUTPUT -j "$IPT_CHAIN"
+        n=$((n + 1))
+        [ "$DRYRUN" = 1 ] && break
+    done
+    if ipt_chain_exists; then
+        run iptables -F "$IPT_CHAIN"
+        run iptables -X "$IPT_CHAIN"
+    else
+        log "no $IPT_CHAIN chain"
+    fi
+}
+
+net_apply() {
+    if [ "$OPENK2_NOCLOUD" != 1 ]; then
+        log "OPENK2_NOCLOUD is not 1, leaving cloud access alone"
+        return 0
+    fi
+    hosts_apply
+    nsswitch_apply
+    routes_apply
+    iptables_apply
+}
+
+# Undo everything, whatever the current setting says.
+net_remove() {
+    iptables_remove
+    routes_remove
+    nsswitch_remove
+    hosts_remove
+}
+
+# ---------------------------------------------------------------- NTP (UCI system.ntp, busybox ntpd via sysntpd)
+
+ntp_apply() {
+    command -v uci >/dev/null 2>&1 || { warn "no uci, NTP left alone"; return 0; }
+    cur_servers=$(uci -q get system.ntp.server)
+    cur_dhcp=$(uci -q get system.ntp.use_dhcp)
+    cur_en=$(uci -q get system.ntp.enabled)
+    if uci -q get system.ntp >/dev/null; then has_sec=1; else has_sec=0; fi
+    if [ ! -f "$STATE/ntp" ]; then
+        {
+            echo "NTP_SECTION='$has_sec'"
+            echo "NTP_SERVERS='$cur_servers'"
+            echo "NTP_USE_DHCP='$cur_dhcp'"
+            echo "NTP_ENABLED='$cur_en'"
+        } | write_file "$STATE/ntp" 644
+    fi
+    want=$(flat "$OPENK2_NTP_SERVERS")
+    if [ "$has_sec" = 1 ] && [ "$(flat "$cur_servers")" = "$want" ] && [ "$cur_dhcp" = "$OPENK2_NTP_USE_DHCP" ] && [ "$cur_en" = 1 ]; then
+        log "unchanged: NTP servers $want, use_dhcp $cur_dhcp"
+        return 0
+    fi
+    [ "$has_sec" = 1 ] || run uci set system.ntp=timeserver
+    run uci -q delete system.ntp.server || true
+    for s in $want; do run uci add_list system.ntp.server="$s"; done
+    run uci set system.ntp.use_dhcp="$OPENK2_NTP_USE_DHCP"
+    run uci set system.ntp.enabled=1
+    run uci commit system
+    svc_present sysntpd && run "$INITD/sysntpd" restart
+}
+
+ntp_restore() {
+    [ -f "$STATE/ntp" ] || { log "NTP was not changed by openk2"; return 0; }
+    command -v uci >/dev/null 2>&1 || die "no uci, cannot restore NTP from $STATE/ntp"
+    NTP_SECTION=1 NTP_SERVERS="" NTP_USE_DHCP="" NTP_ENABLED=""
+    . "$STATE/ntp"
+    if [ "$NTP_SECTION" = 0 ]; then
+        run uci -q delete system.ntp || true
+    else
+        run uci -q delete system.ntp.server || true
+        for s in $NTP_SERVERS; do run uci add_list system.ntp.server="$s"; done
+        if [ -n "$NTP_USE_DHCP" ]; then run uci set system.ntp.use_dhcp="$NTP_USE_DHCP"; else run uci -q delete system.ntp.use_dhcp || true; fi
+        if [ -n "$NTP_ENABLED" ]; then run uci set system.ntp.enabled="$NTP_ENABLED"; else run uci -q delete system.ntp.enabled || true; fi
+    fi
+    run uci commit system
+    svc_present sysntpd && run "$INITD/sysntpd" restart
+    run rm -f "$STATE/ntp"
+}
+
+# ---------------------------------------------------------------- camera hotplug
+
+# The stock USB hotplug (60-v4l) makes the main-video0 link and runs auto_uvc.sh, which starts
+# cam_app and webrtc_local (camera-ai.md sections 2 and 3). They would hold /dev/video0 before
+# k2cam gets it. The stock file is left alone; our override runs after it (61-) and, while the
+# mode is open, runs `openk2 camera-guard`. revert deletes the override.
+CAM_GUARD="$R/etc/hotplug.d/usb/61-openk2-camera"
+
+camera_guard_install() {
+    if [ -f "$CAM_GUARD" ] && ! grep -q 'openk2 camera-guard' "$CAM_GUARD"; then
+        die "$CAM_GUARD exists and is not ours. Not touching it."
+    fi
+    [ -d "${CAM_GUARD%/*}" ] || run mkdir -p "${CAM_GUARD%/*}"
+    copy_file "$ETC/61-openk2-camera" "$CAM_GUARD" 644
+}
+
+camera_guard_remove() {
+    if [ -f "$CAM_GUARD" ]; then
+        grep -q 'openk2 camera-guard' "$CAM_GUARD" || { warn "$CAM_GUARD is not ours, left alone"; return 0; }
+        run rm -f "$CAM_GUARD"
+    else
+        log "no camera hotplug override"
+    fi
+}
+
+# Run from the hotplug override: for OPENK2_CAMGUARD_SECS seconds, stop cam_app and webrtc_local
+# whenever they show up (auto_uvc.sh may start them after a delay). One guard at a time.
+do_camera_guard() {
+    ACTION=camera-guard
+    if [ "$(get_mode)" != open ] || ! camera_ours; then
+        return 0
+    fi
+    g_lock="$R/tmp/openk2-camguard"
+    mkdir "$g_lock" 2>/dev/null || return 0
+    trap 'rmdir "$g_lock" 2>/dev/null' EXIT
+    n=0
+    while [ "$n" -lt "${OPENK2_CAMGUARD_SECS:-30}" ]; do
+        stop_path /usr/bin/cam_app KILL
+        stop_path /usr/bin/webrtc_local KILL
+        [ "$DRYRUN" = 1 ] && break
+        sleep 1
+        n=$((n + 1))
+    done
+}
+
+# Start the stock camera pair the way the hotplug does, if the camera is there and nothing runs.
+camera_ok() {
+    is_running /usr/bin/cam_app && grep -q manufactory "$R/tmp/.cam_version" 2>/dev/null
+}
+
+# Wait up to $1 s until no process has /dev/video* open. Echoes the holders if some remain.
+video_holders() {
+    vh_n=0
+    while :; do
+        vh=""
+        for vh_fd in "$PROC"/[0-9]*/fd/*; do
+            case "$(readlink "$vh_fd" 2>/dev/null)" in
+                /dev/video*) vh_p=${vh_fd%/fd/*}; vh="$vh ${vh_p##*/}" ;;
+            esac
+        done
+        [ -z "$vh" ] && return 0
+        [ "$vh_n" -ge "$1" ] && { flat "$vh"; return 1; }
+        sleep 1
+        vh_n=$((vh_n + 1))
+    done
+}
+
+# Start the stock camera the way the hotplug does (auto_uvc.sh add). auto_uvc.sh asks the camera
+# for its firmware version and writes /tmp/.cam_version. If the camera is busy then, the file has no
+# "manufactory" field and cam_app exits at once, silently. So: nothing of ours on the camera, stale
+# files and pids gone, start, check, and retry up to 3 times.
+CAM_FAILED=0
+camera_start_stock() {
+    if camera_ok; then
+        log "cam_app already running and /tmp/.cam_version is complete"
+        return 0
+    fi
+    if [ ! -e "$R/dev/v4l/by-id/main-video0" ] || [ ! -x "$R/usr/bin/auto_uvc.sh" ]; then
+        warn "camera link /dev/v4l/by-id/main-video0 not found. Re-plug the camera or reboot to start cam_app."
+        return 0
+    fi
+    stop_path "$P_BIN/k2cam" KILL
+    if [ "$DRYRUN" != 1 ] && ! cs_h=$(video_holders 5); then
+        warn "still holding /dev/video*: pid $cs_h. Starting the stock camera anyway."
+    fi
+    for cs_try in 1 2 3; do
+        stop_path /usr/bin/cam_app KILL
+        stop_path /usr/bin/webrtc_local KILL
+        run rm -f "$R/tmp/.cam_version" "$R/var/run/main-video0.pid" "$R/var/run/main-video0_webrtc_local.pid"
+        run env ACTION=add MDEV=main-video0 "$R/usr/bin/auto_uvc.sh" || warn "auto_uvc.sh returned an error"
+        [ "$DRYRUN" = 1 ] && return 0
+        sleep 2
+        if camera_ok; then
+            log "stock camera up: cam_app running, /tmp/.cam_version has manufactory (try $cs_try)"
+            return 0
+        fi
+        if is_running /usr/bin/cam_app; then cs_why="/tmp/.cam_version has no manufactory"; else cs_why="cam_app is not running"; fi
+        warn "stock camera start, try $cs_try of 3: $cs_why"
+    done
+    CAM_FAILED=1
+    log "ERROR: the stock camera did not start after 3 tries. See /mnt/UDISK/creality/userdata/log/cam_app.log. Re-plug the camera or reboot. Everything else is back to stock."
+    return 1
+}
+
+# ---------------------------------------------------------------- optional Klipper includes
+
+# k2core_hook.cfg (os/core/klipper) wraps SDCARD_PRINT_FILE, k2cam.cfg and k2cam-m5001.cfg
+# (os/media/klipper) add timelapse macros and M5001. They are never enabled by install or switch.
+# klipper-enable copies one into printer_data/config and adds [include NAME.cfg] to printer.cfg,
+# only when the running Klipper and the config folder don't already define its macros. Klipper
+# reads it at the next power cycle. Klipper is never restarted from here.
+KLIPPER_INCLUDES="k2core_hook k2cam k2cam-m5001"
+# `all` leaves out k2cam-m5001: on the stock Klipper M5001 already exists (QUESTIONS.md M1).
+KLIPPER_ALL="k2core_hook k2cam"
+# Objects of Creality's closed Klipper modules (klipper-extras.md). One of them loaded means the
+# stock module set is in, and it defines M5001.
+STOCK_MODULE_OBJECTS="box motor_control filament_rack prtouch_v1 prtouch_v2 prtouch_v3 load_ai"
+
+inc_comment() { echo "# openk2: optional include, removed by: openk2 klipper-disable $1"; }
+inc_line() { echo "[include $1.cfg]"; }
+inc_present() { [ -f "$PRINTER_CFG" ] && grep -qxF "$(inc_line "$1")" "$PRINTER_CFG"; }
+cfg_macros() { sed -n 's/^\[gcode_macro[[:space:]][[:space:]]*\([^]]*\)\].*/\1/p' "$KLIB/$1.cfg" 2>/dev/null; }
+upper() { echo "$1" | tr '[:lower:]' '[:upper:]'; }
+
+# One Moonraker call: "obj name" per object, "macro NAME" per gcode_macro, "cmd NAME" per command.
+klipper_query() {
+    kq_py=$(find_python) || return 1
+    "$kq_py" -c '
+import json, sys, urllib.request
+base = sys.argv[1].rstrip("/")
+def get(path):
+    with urllib.request.urlopen(base + path, timeout=5) as r:
+        return json.load(r)["result"]
+try:
+    objs = get("/printer/objects/list")["objects"]
+    cmds = get("/printer/gcode/help")
+except Exception:
+    sys.exit(1)
+for o in objs:
+    print("obj " + o.lower())
+    if o.lower().startswith("gcode_macro "):
+        print("macro " + o.split(None, 1)[1].upper())
+for c in cmds:
+    print("cmd " + c.upper())
+' "$OPENK2_MOONRAKER" 2>/dev/null
+}
+
+normalize_inc() {
+    case "$1" in
+        k2core_hook|k2core-hook|k2core_hook.cfg) echo k2core_hook ;;
+        k2cam|k2cam.cfg) echo k2cam ;;
+        k2cam-m5001|k2cam_m5001|m5001|k2cam-m5001.cfg) echo k2cam-m5001 ;;
+        *) return 1 ;;
+    esac
+}
+
+# klipper_verdict NAME QUERY: one line, first word free|included|loaded-old|conflict|missing.
+klipper_verdict() {
+    kv_n=$1
+    [ -f "$KLIB/$kv_n.cfg" ] || { echo "missing: $kv_n.cfg is not in this install"; return; }
+    if [ "$kv_n" = k2cam-m5001 ] && ! inc_present "$kv_n"; then
+        for kv_o in $STOCK_MODULE_OBJECTS; do
+            if printf '%s\n' "$2" | grep -qx "obj $kv_o"; then
+                echo "conflict: the stock Creality Klipper modules are loaded ($kv_o), and they define M5001. Never include this with them."
+                return
+            fi
+        done
+    fi
+    kv_ren=0
+    grep -q '^rename_existing:' "$KLIB/$kv_n.cfg" && kv_ren=1
+    for kv_m in $(cfg_macros "$kv_n"); do
+        kv_M=$(upper "$kv_m")
+        for kv_f in "$KCFG"/*.cfg; do
+            [ -f "$kv_f" ] || continue
+            [ "$kv_f" = "$KCFG/$kv_n.cfg" ] && continue
+            if grep -Eiq "^\[gcode_macro[[:space:]]+$kv_m\]" "$kv_f"; then
+                echo "conflict: $kv_M is already defined in ${kv_f##*/}"
+                return
+            fi
+        done
+        if inc_present "$kv_n"; then
+            continue
+        fi
+        if printf '%s\n' "$2" | grep -qx "macro $kv_M"; then
+            if [ -f "$KCFG/$kv_n.cfg" ] || [ -f "$STATE/klipper-$kv_n" ]; then
+                echo "loaded-old: $kv_M is still loaded from an earlier include, until the next power cycle"
+            else
+                echo "conflict: the running Klipper already has a macro $kv_M"
+            fi
+            return
+        fi
+        if [ "$kv_ren" = 0 ] && printf '%s\n' "$2" | grep -qx "cmd $kv_M"; then
+            echo "conflict: the running Klipper already has a command $kv_M"
+            return
+        fi
+    done
+    if inc_present "$kv_n"; then
+        kv_first=$(upper "$(cfg_macros "$kv_n" | head -n 1)")
+        if printf '%s\n' "$2" | grep -qx "macro $kv_first"; then
+            echo "included: in printer.cfg and loaded"
+        else
+            echo "included: in printer.cfg, Klipper loads it at the next power cycle"
+        fi
+        return
+    fi
+    echo "free: $(cfg_macros "$kv_n" | tr '\n' ' ')not defined anywhere, can be enabled"
+}
+
+klipper_report() {
+    if [ ! -f "$PRINTER_CFG" ]; then
+        echo "${1}no $PRINTER_CFG"
+        return 0
+    fi
+    kr_q=$(klipper_query) || { echo "${1}Moonraker did not answer, cannot check"; return 1; }
+    for kr_n in $KLIPPER_INCLUDES; do
+        echo "${1}$kr_n.cfg: $(klipper_verdict "$kr_n" "$kr_q")"
+    done
+}
+
+do_klipper_check() {
+    ACTION=klipper-check
+    echo "openk2 klipper-check (read only, nothing is changed)"
+    klipper_report "  "
+}
+
+klipper_enable_one() {
+    ke_n=$1
+    ke_v=$(klipper_verdict "$ke_n" "$2")
+    case "$ke_v" in
+        included:*) log "$ke_n.cfg already $ke_v"; return 0 ;;
+        free:*) ;;
+        *) warn "not enabling $ke_n.cfg: $ke_v"; return 1 ;;
+    esac
+    if [ -f "$KCFG/$ke_n.cfg" ] && ! same_file "$KLIB/$ke_n.cfg" "$KCFG/$ke_n.cfg" && [ ! -f "$STATE/klipper-$ke_n" ]; then
+        warn "not enabling $ke_n.cfg: a different $ke_n.cfg is already in the config folder"
+        return 1
+    fi
+    if [ ! -f "$ORIG/printer.cfg.before-openk2" ]; then
+        run cp -p "$PRINTER_CFG" "$ORIG/printer.cfg.before-openk2"
+    fi
+    copy_file "$KLIB/$ke_n.cfg" "$KCFG/$ke_n.cfg" 644
+    printf 'enabled\n' | write_file "$STATE/klipper-$ke_n" 644
+    # Before the SAVE_CONFIG block, which must stay last. At the end if there is none.
+    awk -v c="$(inc_comment "$ke_n")" -v l="$(inc_line "$ke_n")" '
+        !d && /^#\*# <-+ SAVE_CONFIG -+>/ { print c; print l; d = 1 }
+        { print }
+        END { if (!d) { print c; print l } }' "$PRINTER_CFG" | write_file "$PRINTER_CFG" 644
+    log "$ke_n.cfg enabled. Klipper reads it at the next power cycle (Klipper was not restarted)."
+}
+
+klipper_disable_one() {
+    kd_n=$1
+    kd_q=$2
+    if inc_present "$kd_n"; then
+        grep -vxF -e "$(inc_comment "$kd_n")" -e "$(inc_line "$kd_n")" "$PRINTER_CFG" | write_file "$PRINTER_CFG" 644
+    else
+        log "not included: $kd_n.cfg"
+    fi
+    if [ -f "$STATE/klipper-$kd_n" ]; then
+        if [ -f "$KCFG/$kd_n.cfg" ] && same_file "$KLIB/$kd_n.cfg" "$KCFG/$kd_n.cfg"; then
+            run rm -f "$KCFG/$kd_n.cfg"
+        fi
+        run rm -f "$STATE/klipper-$kd_n"
+        kd_first=$(upper "$(cfg_macros "$kd_n" | head -n 1)")
+        if printf '%s\n' "$kd_q" | grep -qx "macro $kd_first"; then
+            warn "$kd_n.cfg stays loaded in the running Klipper until the next power cycle (Klipper is not restarted)."
+            [ "$kd_n" = k2core_hook ] && warn "Until then prints started from Moonraker need k2core, which is stopped in stock mode: they will refuse to start. Power-cycle the printer."
+        fi
+    fi
+}
+
+klipper_disable_all() {
+    kda_q=$(klipper_query) || kda_q=""
+    for kda_n in $KLIPPER_INCLUDES; do
+        if inc_present "$kda_n" || [ -f "$STATE/klipper-$kda_n" ]; then
+            klipper_disable_one "$kda_n" "$kda_q"
+        fi
+    done
+}
+
+# Sets $names from the command line (all = every include). Dies on an unknown name.
+klipper_args() {
+    names=""
+    for ka in "$@"; do
+        if [ "$ka" = all ]; then
+            names="$names $KLIPPER_ALL"
+        else
+            ka_n=$(normalize_inc "$ka") || die "unknown include $ka (use k2core_hook, k2cam, k2cam-m5001, or all for the first two)" 2
+            names="$names $ka_n"
+        fi
+    done
+}
+
+do_klipper_enable() {
+    ACTION=klipper-enable
+    [ $# -gt 0 ] || die "name the include: k2core_hook, k2cam, k2cam-m5001 or all" 2
+    klipper_args "$@"
+    require_root
+    require_installed
+    [ "$(get_mode)" = open ] || die "mode is stock. The includes call k2core and k2cam, which only run after openk2 switch." 2
+    [ -f "$PRINTER_CFG" ] || die "no $PRINTER_CFG"
+    require_idle
+    take_lock
+    q=$(klipper_query) || die "Moonraker did not answer, cannot check for existing definitions. Nothing changed." 3
+    rc=0
+    for n in $names; do klipper_enable_one "$n" "$q" || rc=1; done
+    exit $rc
+}
+
+do_klipper_disable() {
+    ACTION=klipper-disable
+    [ $# -gt 0 ] || die "name the include: k2core_hook, k2cam, k2cam-m5001 or all" 2
+    klipper_args "$@"
+    case " $* " in *" all "*) names="$KLIPPER_INCLUDES" ;; esac
+    require_root
+    require_idle
+    take_lock
+    q=$(klipper_query) || q=""
+    for n in $names; do klipper_disable_one "$n" "$q"; done
+}
+
+# ---------------------------------------------------------------- Wi-Fi
+
+# wifi-server brings Wi-Fi up on stock (system-boot.md 6.5). Without it, start the same
+# wpa_supplicant and udhcpc, detached from procd so stopping openk2 never drops the link.
+ensure_wifi() {
+    [ "$OPENK2_WIFI" = auto ] || { log "OPENK2_WIFI=$OPENK2_WIFI, not touching Wi-Fi"; return 0; }
+    wconf=/etc/wifi/wpa_supplicant/wpa_supplicant.conf
+    if [ ! -f "$R$wconf" ] || [ ! -e "$R/sys/class/net/wlan0" ]; then
+        log "no wlan0 or no $wconf, Wi-Fi not started"
+        return 0
+    fi
+    if [ -n "$(pids_by_comm wpa_supplicant)" ]; then
+        log "wpa_supplicant already running"
+    else
+        run wpa_supplicant -B -i wlan0 -D nl80211 -c "$wconf" || warn "wpa_supplicant did not start"
+    fi
+    if [ -n "$(pids_by_comm udhcpc wlan0)" ]; then
+        log "udhcpc for wlan0 already running"
+    else
+        run udhcpc -b -i wlan0 || warn "udhcpc did not start"
+    fi
+}
+
+# ---------------------------------------------------------------- commands
+
+bundle_dir() {
+    bd_self=$(readlink -f "$0" 2>/dev/null || echo "$0")
+    bd_dir=$(cd "$(dirname "$bd_self")/.." && pwd)
+    echo "$bd_dir"
+}
+
+do_install() {
+    ACTION=install
+    require_root
+    src=${1:-$(bundle_dir)}
+    if [ ! -f "$src/bin/openk2" ] || [ ! -f "$src/etc/openk2.init" ]; then
+        die "$src is not an openk2 bundle (needs bin/openk2 and etc/openk2.init)" 2
+    fi
+    require_idle
+    take_lock
+    log "installing from $src"
+    for d in "$BIN" "$ETC" "$ORIG" "$DIR/log"; do
+        [ -d "$d" ] || run mkdir -p "$d"
+    done
+    for f in "$src"/bin/*; do
+        [ -f "$f" ] || continue
+        copy_file "$f" "$BIN/${f##*/}" 755
+    done
+    for f in openk2.init openk2.conf.example 61-openk2-camera; do
+        [ -f "$src/etc/$f" ] && copy_file "$src/etc/$f" "$ETC/$f" 644
+    done
+    # Optional Klipper includes, only copied here. `openk2 klipper-enable` puts them in use.
+    for f in "$src"/klipper/*.cfg; do
+        [ -f "$f" ] || continue
+        [ -d "$KLIB" ] || run mkdir -p "$KLIB"
+        copy_file "$f" "$KLIB/${f##*/}" 644
+    done
+    [ -f "$src/VERSION" ] && copy_file "$src/VERSION" "$DIR/VERSION" 644
+    if [ -f "$CONF" ]; then
+        log "keeping existing $CONF"
+    else
+        copy_file "$src/etc/openk2.conf.example" "$CONF" 644
+    fi
+    copy_file "$src/etc/openk2.init" "$INITD/openk2" 755
+    if [ "$(readlink "$R/usr/sbin/openk2" 2>/dev/null)" = "$P_BIN/openk2" ]; then
+        log "unchanged: /usr/sbin/openk2 link"
+    else
+        run ln -sf "$P_BIN/openk2" "$R/usr/sbin/openk2"
+    fi
+    [ -f "$STATE/mode" ] || set_mode stock
+    for d in $OUR_DAEMONS; do
+        if [ -x "$BIN/$d" ] || { [ "$DRYRUN" = 1 ] && [ -f "$src/bin/$d" ]; }; then
+            log "present: $d"
+        else
+            log "not in this bundle: $d"
+        fi
+    done
+    if [ "$(get_mode)" = open ]; then
+        log "mode is open, restarting our services on the new files"
+        run "$INITD/openk2" restart
+    else
+        log "installed. Mode is stock. Nothing stock was stopped. Next: openk2 switch"
+    fi
+}
+
+do_switch() {
+    ACTION=switch
+    require_root
+    require_installed
+    [ -x "$BIN/k2core" ] || die "$P_BIN/k2core is missing. switch needs at least k2core, which carries the safety duties of master-server (os/README.md, Safety)." 2
+    require_idle
+    take_lock
+    before=$(keepers)
+    log "starting switch (mode now: $(get_mode)). Keepers: $before"
+
+    # Remember which stock services were on, once, so revert turns exactly those back on.
+    if [ -f "$STATE/enabled.before" ]; then
+        log "keeping the earlier record of enabled stock services: $(cat "$STATE/enabled.before")"
+    else
+        en=""
+        for s in $ALL_STOCK_SERVICES; do svc_enabled "$s" && en="$en $s"; done
+        printf '%s\n' "${en# }" | write_file "$STATE/enabled.before" 644
+    fi
+    set_mode open
+
+    log "step 1/5: stock autostart off"
+    for s in $(stock_services); do svc_disable "$s"; done
+
+    log "step 2/5: stop the stock userland, watchdog first"
+    svc_stop app
+    stop_path /usr/bin/Monitor KILL
+    svc_stop webrtc
+    [ -x "$R/usr/bin/report.sh" ] && { run "$R/usr/bin/report.sh" stop || true; }
+    svc_stop device_manager
+    [ "$OPENK2_ADB" = off ] && svc_stop adbd
+    [ "$OPENK2_STOP_MDNS" = 1 ] && svc_stop mdns
+    if camera_ours; then
+        camera_guard_install
+    else
+        log "no k2cam in the bundle: the stock camera (cam_app, webrtc_local) keeps running"
+    fi
+    sweep_stock
+    log "waiting ${OPENK2_SETTLE}s (one Monitor cycle is about 12.5 s) to make sure nothing restarts them"
+    if [ "$DRYRUN" = 1 ]; then
+        log "DRYRUN + sleep $OPENK2_SETTLE, then stop anything that came back (not checked in a dry run)"
+        back=""
+    else
+        sleep "$OPENK2_SETTLE"
+        back=$(running_stock)
+    fi
+    if [ -n "$back" ]; then
+        warn "came back: $(flat "$back"). Stopping again."
+        sweep_stock
+        [ "$DRYRUN" = 1 ] || sleep "$OPENK2_SETTLE"
+        back=$(running_stock)
+        [ -z "$back" ] || die "still restarting: $(flat "$back"). Something other than Monitor restarts them. Run openk2 revert to go back to stock."
+    fi
+    log "stock userland stopped and staying stopped"
+
+    log "step 3/5: no-cloud and NTP"
+    net_apply
+    ntp_apply
+
+    log "step 4/5: start ours"
+    ensure_wifi
+    svc_enable openk2
+    run "$INITD/openk2" start
+
+    log "step 5/5: checks"
+    if [ "$DRYRUN" != 1 ]; then
+        sleep 3
+        if is_running "$P_BIN/k2core"; then
+            log "k2core running"
+        else
+            warn "k2core is not running yet. Check: logread | grep -i k2core"
+        fi
+        if [ "$OPENK2_ADB" = off ] && port_listening 5037; then
+            warn "something still listens on TCP 5037"
+        fi
+    fi
+    check_keepers "$before"
+    log "switch done. Back to stock: openk2 revert"
+}
+
+do_revert() {
+    ACTION=revert
+    require_root
+    [ -d "$DIR" ] || die "nothing installed at $P_DIR"
+    require_idle
+    take_lock
+    before=$(keepers)
+    log "starting revert (mode now: $(get_mode)). Keepers: $before"
+
+    log "step 1/5: stop ours"
+    if svc_present openk2; then
+        svc_disable openk2
+        run "$INITD/openk2" stop || true
+    fi
+    for d in $OUR_DAEMONS; do stop_path "$P_BIN/$d"; done
+
+    log "step 2/5: cloud access and NTP back to stock"
+    net_remove
+    ntp_restore
+
+    log "step 3/5: stock camera hotplug back, optional Klipper includes out"
+    camera_guard_remove
+    klipper_disable_all
+
+    log "step 4/5: stock services back on"
+    if [ -f "$STATE/enabled.before" ]; then
+        en=$(cat "$STATE/enabled.before")
+        for s in $ALL_STOCK_SERVICES; do
+            case " $en " in *" $s "*) svc_enable "$s" ;; esac
+        done
+        # Boot order: device_manager S15, refresh_device_status S16, adbd S80, webrtc S97, mdns and app S99.
+        for s in $ALL_STOCK_SERVICES; do
+            case " $en " in *" $s "*) ;; *) continue ;; esac
+            case "$s" in
+                app) is_running /usr/bin/master-server && { log "app already running"; continue; } ;;
+                webrtc) is_running /usr/bin/webrtc && { log "webrtc already running"; continue; } ;;
+                device_manager) is_running /usr/bin/device_manager && { log "device_manager already running"; continue; } ;;
+                adbd) { is_running /bin/adbd || is_running /usr/bin/adbd; } && { log "adbd already running"; continue; } ;;
+                mdns) is_running /usr/bin/mdns && { log "mdns already running"; continue; } ;;
+            esac
+            svc_start "$s"
+        done
+        camera_start_stock || true
+    else
+        log "no record of enabled stock services (already reverted, or switch never ran), leaving init scripts as they are"
+        # A camera that failed to come back on an earlier revert gets another try here.
+        if camera_ours && ! camera_ok; then
+            camera_start_stock || true
+        fi
+    fi
+
+    log "step 5/5: checks"
+    if [ "$DRYRUN" != 1 ] && [ -f "$STATE/enabled.before" ] && grep -qw app "$STATE/enabled.before"; then
+        sleep "$OPENK2_SETTLE"
+        for p in /usr/bin/Monitor /usr/bin/master-server /usr/bin/display-server /usr/bin/web-server; do
+            if is_running "$p"; then log "running: $p"; else warn "not running yet: $p"; fi
+        done
+    fi
+    run rm -f "$STATE/enabled.before"
+    set_mode stock
+    check_keepers "$before"
+    if [ "$CAM_FAILED" = 1 ]; then
+        log "revert done, EXCEPT the stock camera (see the ERROR above)."
+        exit 1
+    fi
+    log "revert done. The printer runs the stock userland."
+}
+
+do_uninstall() {
+    ACTION=uninstall
+    require_root
+    if [ "$(get_mode)" != stock ] || [ -f "$STATE/enabled.before" ]; then
+        log "mode is $(get_mode), reverting first"
+        do_revert
+        ACTION=uninstall
+        rmdir "$LOCK" 2>/dev/null
+    else
+        require_idle
+    fi
+    take_lock
+    if svc_present openk2; then
+        svc_disable openk2
+        run rm -f "$INITD/openk2"
+    else
+        log "no /etc/init.d/openk2"
+    fi
+    if [ -L "$R/usr/sbin/openk2" ]; then run rm -f "$R/usr/sbin/openk2"; fi
+    for d in "$BIN" "$ETC" "$KLIB" "$STATE" "$DIR/VERSION"; do
+        [ -e "$d" ] && run rm -rf "$d"
+    done
+    log "uninstalled. The log stays at $P_DIR/log/openk2.log (delete $P_DIR by hand if you want it gone)."
+}
+
+# Called by /etc/init.d/openk2 at boot and on start. Puts back what does not survive a reboot.
+do_boot() {
+    ACTION=boot
+    [ "$(get_mode)" = open ] || { log "mode is stock, nothing to do"; return 0; }
+    net_apply
+    sweep_stock
+    ensure_wifi
+    # The stock boot animation (S01 play) runs until this file exists. display-server made it on stock.
+    [ -e "$R/tmp/load_done" ] || run touch "$R/tmp/load_done"
+}
+
+yn() { if "$@"; then echo yes; else echo no; fi; }
+
+do_status() {
+    ACTION=status
+    echo "openk2 status"
+    if [ -f "$BIN/openk2" ]; then
+        v=""
+        [ -f "$DIR/VERSION" ] && v=" ($(head -n 1 "$DIR/VERSION"))"
+        echo "  installed:        yes$v at $P_DIR"
+    else
+        echo "  installed:        no"
+    fi
+    echo "  mode:             $(get_mode)"
+    st=$(print_state)
+    echo "  print_stats:      ${st:-Moonraker did not answer}"
+    echo "  /etc/init.d/openk2: present $(yn svc_present openk2), autostart $(yn svc_enabled openk2)"
+    for d in $OUR_DAEMONS; do
+        if [ -x "$BIN/$d" ]; then
+            p=$(pids_of "$P_BIN/$d" | head -n 1)
+            echo "  $d: ${p:+running pid $p}${p:-installed, not running}"
+        fi
+    done
+    echo "  stock autostart:"
+    for s in $ALL_STOCK_SERVICES; do
+        svc_present "$s" && echo "    $s: $(yn svc_enabled "$s")"
+    done
+    rs=$(running_stock)
+    if [ -n "$rs" ]; then
+        echo "  stock running:    $(flat "$rs")"
+    else
+        echo "  stock running:    none of the ones switch stops"
+    fi
+    echo "  watchdog Monitor: $(yn is_running /usr/bin/Monitor)"
+    echo "  hosts block:      $(yn test -n "$(hosts_current_block)")"
+    if [ -f "$R/etc/nsswitch.conf" ]; then
+        echo "  nsswitch hosts:   $(grep '^hosts:' "$R/etc/nsswitch.conf" 2>/dev/null)"
+    else
+        echo "  nsswitch hosts:   no nsswitch.conf (glibc default, DNS first)"
+    fi
+    if command -v ip >/dev/null 2>&1; then
+        for a in $OPENK2_BLOCK_IPS; do echo "  route $a: unreachable $(yn route_present "$a")"; done
+    fi
+    if command -v iptables >/dev/null 2>&1; then
+        echo "  iptables chain:   $(yn ipt_chain_exists), in OUTPUT $(yn iptables -C OUTPUT -j "$IPT_CHAIN")"
+    else
+        echo "  iptables:         not on this image"
+    fi
+    echo "  adb TCP 5037:     listening $(yn port_listening 5037)"
+    echo "  camera override:  $(yn test -f "$CAM_GUARD")"
+    echo "  Klipper includes:"
+    klipper_report "    "
+    if command -v uci >/dev/null 2>&1; then
+        echo "  NTP servers:      $(uci -q get system.ntp.server) (use_dhcp $(uci -q get system.ntp.use_dhcp))"
+    fi
+    echo "  keepers:          $(keepers)"
+    echo "  log:              $P_DIR/log/openk2.log"
+}
+
+usage() {
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+[ "$DRYRUN" = 1 ] && echo "openk2: dry run, nothing is changed. Every action is printed with DRYRUN +."
+
+case "${1:-}" in
+    install) shift; do_install "$@" ;;
+    switch) do_switch ;;
+    revert) do_revert ;;
+    status) do_status ;;
+    uninstall) do_uninstall ;;
+    boot) do_boot ;;
+    camera-guard) do_camera_guard ;;
+    klipper-check) do_klipper_check ;;
+    klipper-enable) shift; do_klipper_enable "$@" ;;
+    klipper-disable) shift; do_klipper_disable "$@" ;;
+    -h|--help|help|"") usage ;;
+    *) echo "unknown command: $1" >&2; usage ;;
+esac

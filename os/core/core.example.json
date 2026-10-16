@@ -1,0 +1,109 @@
+{
+  "moonraker": {
+    "url": "ws://127.0.0.1:7125/websocket",
+    "api_key": "",
+    "reconnect_max_s": 30,
+    "call_timeout_s": 30
+  },
+  "klippy_uds": "/tmp/klippy_uds",
+  "paths": {
+    "gcodes": "/mnt/UDISK/printer_data/gcodes",
+    "state_dir": "/mnt/UDISK/openk2/state",
+    "log_dir": "/mnt/UDISK/openk2/logs",
+    "printer_logs": "/mnt/UDISK/printer_data/logs",
+    "mcu_version": "/tmp/.mcu_version"
+  },
+  "print": {
+    "mode": "macro",
+    "skip": [],
+    "require_start_print": true,
+    "model_match": [
+      "K2",
+      "F021"
+    ],
+    "max_height_mm": 270,
+    "max_bed_c": 115,
+    "max_extruder_c": 350,
+    "max_chamber_c": 60,
+    "nozzle_diameter": 0,
+    "allow_material_mismatch": false,
+    "cfs": "auto",
+    "bed_mesh": false,
+    "pressure_advance": {},
+    "hook_macro": "_K2CORE_SDCARD_PRINT_FILE",
+    "step_timeout_s": 1800,
+    "endpoint_timeout_s": 10,
+    "observe": true,
+    "on_problem": "pause"
+  },
+  "safety": {
+    "heaters_off_after_cancel_s": 60,
+    "idle_heater_timeout_min": 30,
+    "paused_heater_timeout_min": 60,
+    "power_loss_resume": false
+  },
+  "faults": {
+    "history_max": 200,
+    "pause_if_not_paused": [],
+    "pause_wait_s": 10
+  },
+  "wifi": {
+    "enabled": true,
+    "iface": "wlan0",
+    "ctrl_dir": "/etc/wifi/wpa_supplicant/sockets",
+    "local_dir": "/tmp",
+    "supplicant_conf": "/etc/wifi/wpa_supplicant/wpa_supplicant.conf",
+    "start_supplicant": false,
+    "wpa_supplicant": "wpa_supplicant",
+    "udhcpc": "udhcpc"
+  },
+  "ntp": {
+    "manage": false,
+    "servers": [
+      "0.openwrt.pool.ntp.org",
+      "1.openwrt.pool.ntp.org"
+    ]
+  },
+  "system": {
+    "allow_local_update": false,
+    "update_script": "/etc/ota_bin/local_ota_update.sh",
+    "update_dirs": [
+      "/mnt/exUDISK",
+      "/mnt/UDISK/openk2/update"
+    ],
+    "log_archives_keep": 5
+  },
+  "sound": {
+    "enabled": true,
+    "beep_script": "/usr/bin/beep.sh",
+    "on_fault": true,
+    "on_complete": true
+  },
+  "light": {
+    "transport": "http",
+    "readback": false,
+    "ramp_ms": 800,
+    "steps_per_s": 25,
+    "gamma": 2.2
+  },
+  "cfs": {
+    "load_unload_enabled": true,
+    "step_timeout_s": 300
+  },
+  "devsock": {
+    "enabled": true,
+    "bind": "0.0.0.0",
+    "ws_port": 9999,
+    "http_port": 80,
+    "lan_only": true,
+    "require_confirm": true,
+    "confirm_timeout_s": 60,
+    "expose_identity": false,
+    "allow_upload": true
+  },
+  "log": {
+    "file": "/mnt/UDISK/openk2/logs/k2core.log",
+    "max_bytes": 2097152,
+    "debug": false
+  }
+}

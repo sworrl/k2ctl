@@ -1,0 +1,12 @@
+{
+	"type": "process",
+	"name": "0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle",
+	"inherits": "0.08mm HueForge @Creality K2 0.4 nozzle",
+	"from": "system",
+	"setting_id": "gZHtbY9k1JGvFyAN",
+	"instantiation": "true",
+	"enable_prime_tower": "0",
+	"compatible_printers": [
+		"Creality K2 Moonraker 0.4 nozzle"
+	]
+}

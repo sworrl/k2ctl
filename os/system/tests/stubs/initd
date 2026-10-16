@@ -1,0 +1,26 @@
+#!/bin/sh
+# Stand-in for an /etc/init.d script in the fake printer tree. enable/disable/enabled use rc.d
+# links like rc.common, start/stop add or remove the service's fake /proc entries.
+R=${OPENK2_ROOT:?}
+name=${0##*/}
+[ "$1" = enabled ] || echo "$name $*" >> "$R/.initlog"
+case "$1" in
+  enabled) [ -e "$R/etc/rc.d/S99$name" ]; exit ;;
+  enable) touch "$R/etc/rc.d/S99$name" ;;
+  disable) rm -f "$R/etc/rc.d/S99$name" ;;
+  start|restart|reload)
+    for t in "$R"/.proc-template/*; do
+      [ "$(cat "$t/group")" = "$name" ] || continue
+      [ -d "$R/proc/${t##*/}" ] || cp -pR "$t" "$R/proc/"
+    done
+    # adbd listens on TCP 5037 while it runs.
+    if [ "$name" = adbd ] && ! grep -q ':13AD ' "$R/proc/net/tcp"; then
+      echo '   0: 00000000:13AD 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1001 1 0' >> "$R/proc/net/tcp"
+    fi ;;
+  stop)
+    for p in "$R"/proc/[0-9]*; do
+      [ -f "$p/group" ] && [ "$(cat "$p/group")" = "$name" ] && rm -rf "$p"
+    done
+    if [ "$name" = adbd ]; then grep -v ':13AD ' "$R/proc/net/tcp" > "$R/proc/net/tcp.t"; mv "$R/proc/net/tcp.t" "$R/proc/net/tcp"; fi ;;
+esac
+exit 0

@@ -1,0 +1,12 @@
+{
+	"type": "process",
+	"name": "0.24mm Draft @Creality K2 Moonraker 0.4 nozzle",
+	"inherits": "0.24mm Draft @Creality K2 0.4 nozzle",
+	"from": "system",
+	"setting_id": "2JBfsIj5ldskg3Ks",
+	"instantiation": "true",
+	"enable_prime_tower": "0",
+	"compatible_printers": [
+		"Creality K2 Moonraker 0.4 nozzle"
+	]
+}

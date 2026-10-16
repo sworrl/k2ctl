@@ -1,0 +1,30 @@
+openk2: dry run, nothing is changed. Every action is printed with DRYRUN +.
+2026-10-16 03:50:37 [install] Moonraker print_stats.state = standby, ok to go on
+2026-10-16 03:50:37 [install] installing from /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh
+2026-10-16 03:50:37 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/bin
+2026-10-16 03:50:38 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/etc
+2026-10-16 03:50:38 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/state/orig
+2026-10-16 03:50:38 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/log
+2026-10-16 03:50:39 [install] DRYRUN + install -m 755 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/bin/k2cam /mnt/UDISK/openk2/bin/k2cam
+2026-10-16 03:50:39 [install] DRYRUN + install -m 755 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/bin/k2core /mnt/UDISK/openk2/bin/k2core
+2026-10-16 03:50:39 [install] DRYRUN + install -m 755 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/bin/k2screen /mnt/UDISK/openk2/bin/k2screen
+2026-10-16 03:50:40 [install] DRYRUN + install -m 755 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/bin/openk2 /mnt/UDISK/openk2/bin/openk2
+2026-10-16 03:50:40 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/etc/openk2.init /mnt/UDISK/openk2/etc/openk2.init
+2026-10-16 03:50:40 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/etc/openk2.conf.example /mnt/UDISK/openk2/etc/openk2.conf.example
+2026-10-16 03:50:41 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/etc/61-openk2-camera /mnt/UDISK/openk2/etc/61-openk2-camera
+2026-10-16 03:50:41 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/klipper
+2026-10-16 03:50:41 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/klipper/k2cam-m5001.cfg /mnt/UDISK/openk2/klipper/k2cam-m5001.cfg
+2026-10-16 03:50:42 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/klipper
+2026-10-16 03:50:42 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/klipper/k2cam.cfg /mnt/UDISK/openk2/klipper/k2cam.cfg
+2026-10-16 03:50:42 [install] DRYRUN + mkdir -p /mnt/UDISK/openk2/klipper
+2026-10-16 03:50:43 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/klipper/k2core_hook.cfg /mnt/UDISK/openk2/klipper/k2core_hook.cfg
+2026-10-16 03:50:43 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/VERSION /mnt/UDISK/openk2/VERSION
+2026-10-16 03:50:44 [install] DRYRUN + install -m 644 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/etc/openk2.conf.example /mnt/UDISK/openk2/etc/openk2.conf
+2026-10-16 03:50:44 [install] DRYRUN + install -m 755 /var/folders/qm/rlx8tc9n0_v7p0hxp_59bn240000gn/T//openk2-test.VMyDn9/bundle-sh/etc/openk2.init /etc/init.d/openk2
+2026-10-16 03:50:45 [install] DRYRUN + ln -sf /mnt/UDISK/openk2/bin/openk2 /usr/sbin/openk2
+2026-10-16 03:50:45 [install] DRYRUN + write /mnt/UDISK/openk2/state/mode (mode 644):
+        | stock
+2026-10-16 03:50:45 [install] present: k2core
+2026-10-16 03:50:46 [install] present: k2screen
+2026-10-16 03:50:46 [install] present: k2cam
+2026-10-16 03:50:47 [install] installed. Mode is stock. Nothing stock was stopped. Next: openk2 switch

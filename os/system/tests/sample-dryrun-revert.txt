@@ -1,0 +1,112 @@
+openk2: dry run, nothing is changed. Every action is printed with DRYRUN +.
+2026-10-16 03:58:20 [revert] Moonraker print_stats.state = complete, ok to go on
+2026-10-16 03:58:21 [revert] starting revert (mode now: open). Keepers: klippy=4000100 moonraker=4000101 k2ctl=4000102
+2026-10-16 03:58:22 [revert] step 1/5: stop ours
+2026-10-16 03:58:23 [revert] DRYRUN + /etc/init.d/openk2 disable
+2026-10-16 03:58:23 [revert] DRYRUN + /etc/init.d/openk2 stop
+2026-10-16 03:58:24 [revert] stopping /mnt/UDISK/openk2/bin/k2core (pid 4000200)
+2026-10-16 03:58:25 [revert] DRYRUN + kill -TERM 4000200
+2026-10-16 03:58:25 [revert] step 2/5: cloud access and NTP back to stock
+2026-10-16 03:58:26 [revert] DRYRUN + iptables -D OUTPUT -j OPENK2_NOCLOUD
+2026-10-16 03:58:27 [revert] DRYRUN + iptables -F OPENK2_NOCLOUD
+2026-10-16 03:58:27 [revert] DRYRUN + iptables -X OPENK2_NOCLOUD
+2026-10-16 03:58:28 [revert] DRYRUN + ip route del unreachable 172.23.88.101/32
+2026-10-16 03:58:29 [revert] DRYRUN + ip route del unreachable 47.253.214.226/32
+2026-10-16 03:58:29 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/routes
+2026-10-16 03:58:29 [revert] DRYRUN + rm -f /etc/nsswitch.conf
+2026-10-16 03:58:30 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/nsswitch
+2026-10-16 03:58:30 [revert] DRYRUN + write /etc/hosts (mode 644):
+        | 127.0.0.1 localhost
+        | ::1 localhost ip6-localhost ip6-loopback
+2026-10-16 03:58:31 [revert] DRYRUN + uci -q delete system.ntp.server
+2026-10-16 03:58:31 [revert] DRYRUN + uci add_list system.ntp.server=ntp5.aliyun.com
+2026-10-16 03:58:31 [revert] DRYRUN + uci add_list system.ntp.server=0.openwrt.pool.ntp.org
+2026-10-16 03:58:31 [revert] DRYRUN + uci add_list system.ntp.server=0.cn.pool.ntp.org
+2026-10-16 03:58:32 [revert] DRYRUN + uci -q delete system.ntp.use_dhcp
+2026-10-16 03:58:32 [revert] DRYRUN + uci set system.ntp.enabled=1
+2026-10-16 03:58:32 [revert] DRYRUN + uci commit system
+2026-10-16 03:58:33 [revert] DRYRUN + /etc/init.d/sysntpd restart
+2026-10-16 03:58:33 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/ntp
+2026-10-16 03:58:33 [revert] step 3/5: stock camera hotplug back, optional Klipper includes out
+2026-10-16 03:58:34 [revert] DRYRUN + rm -f /etc/hotplug.d/usb/61-openk2-camera
+2026-10-16 03:58:35 [revert] DRYRUN + write /mnt/UDISK/printer_data/config/printer.cfg (mode 644):
+        | # Version: v1.1.260206
+        | [include printer_params.cfg]
+        | [include gcode_macro.cfg]
+        | [include material_guard.cfg]
+        | 
+        | [printer]
+        | kinematics: corexy
+        | 
+        | # openk2: optional include, removed by: openk2 klipper-disable k2cam-m5001
+        | [include k2cam-m5001.cfg]
+        | # openk2: optional include, removed by: openk2 klipper-disable k2cam
+        | [include k2cam.cfg]
+        | #*# <---------------------- SAVE_CONFIG ---------------------->
+        | #*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.
+        | #*#
+        | #*# [bed_mesh default]
+        | #*# version = 1
+2026-10-16 03:58:38 [revert] DRYRUN + rm -f /mnt/UDISK/printer_data/config/k2core_hook.cfg
+2026-10-16 03:58:39 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/klipper-k2core_hook
+2026-10-16 03:58:40 [revert] DRYRUN + write /mnt/UDISK/printer_data/config/printer.cfg (mode 644):
+        | # Version: v1.1.260206
+        | [include printer_params.cfg]
+        | [include gcode_macro.cfg]
+        | [include material_guard.cfg]
+        | 
+        | [printer]
+        | kinematics: corexy
+        | 
+        | # openk2: optional include, removed by: openk2 klipper-disable k2core_hook
+        | [include k2core_hook.cfg]
+        | # openk2: optional include, removed by: openk2 klipper-disable k2cam-m5001
+        | [include k2cam-m5001.cfg]
+        | #*# <---------------------- SAVE_CONFIG ---------------------->
+        | #*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.
+        | #*#
+        | #*# [bed_mesh default]
+        | #*# version = 1
+2026-10-16 03:58:43 [revert] DRYRUN + rm -f /mnt/UDISK/printer_data/config/k2cam.cfg
+2026-10-16 03:58:43 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/klipper-k2cam
+2026-10-16 03:58:44 [revert] DRYRUN + write /mnt/UDISK/printer_data/config/printer.cfg (mode 644):
+        | # Version: v1.1.260206
+        | [include printer_params.cfg]
+        | [include gcode_macro.cfg]
+        | [include material_guard.cfg]
+        | 
+        | [printer]
+        | kinematics: corexy
+        | 
+        | # openk2: optional include, removed by: openk2 klipper-disable k2core_hook
+        | [include k2core_hook.cfg]
+        | # openk2: optional include, removed by: openk2 klipper-disable k2cam
+        | [include k2cam.cfg]
+        | #*# <---------------------- SAVE_CONFIG ---------------------->
+        | #*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.
+        | #*#
+        | #*# [bed_mesh default]
+        | #*# version = 1
+2026-10-16 03:58:47 [revert] DRYRUN + rm -f /mnt/UDISK/printer_data/config/k2cam-m5001.cfg
+2026-10-16 03:58:47 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/klipper-k2cam-m5001
+2026-10-16 03:58:48 [revert] step 4/5: stock services back on
+2026-10-16 03:58:48 [revert] DRYRUN + /etc/init.d/device_manager enable
+2026-10-16 03:58:49 [revert] DRYRUN + /etc/init.d/refresh_device_status enable
+2026-10-16 03:58:49 [revert] DRYRUN + /etc/init.d/adbd enable
+2026-10-16 03:58:50 [revert] DRYRUN + /etc/init.d/webrtc enable
+2026-10-16 03:58:51 [revert] autostart already on: mdns
+2026-10-16 03:58:52 [revert] DRYRUN + /etc/init.d/app enable
+2026-10-16 03:58:52 [revert] DRYRUN + /etc/init.d/device_manager start
+2026-10-16 03:58:52 [revert] DRYRUN + /etc/init.d/refresh_device_status start
+2026-10-16 03:58:53 [revert] DRYRUN + /etc/init.d/adbd start
+2026-10-16 03:58:53 [revert] DRYRUN + /etc/init.d/webrtc start
+2026-10-16 03:58:54 [revert] mdns already running
+2026-10-16 03:58:55 [revert] DRYRUN + /etc/init.d/app start
+2026-10-16 03:58:55 [revert] DRYRUN + rm -f /tmp/.cam_version /var/run/main-video0.pid /var/run/main-video0_webrtc_local.pid
+2026-10-16 03:58:55 [revert] DRYRUN + env ACTION=add MDEV=main-video0 /usr/bin/auto_uvc.sh
+2026-10-16 03:58:56 [revert] step 5/5: checks
+2026-10-16 03:58:56 [revert] DRYRUN + rm -f /mnt/UDISK/openk2/state/enabled.before
+2026-10-16 03:58:56 [revert] DRYRUN + write /mnt/UDISK/openk2/state/mode (mode 644):
+        | stock
+2026-10-16 03:58:58 [revert] Klipper, Moonraker and k2ctl untouched (klippy=4000100 moonraker=4000101 k2ctl=4000102)
+2026-10-16 03:58:58 [revert] revert done. The printer runs the stock userland.

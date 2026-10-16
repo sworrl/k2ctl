@@ -1,0 +1,10 @@
+{
+    "type": "process",
+    "name": "0.20mm Standard K2 Moonraker (user)",
+    "inherits": "0.20mm Standard @Creality K2 0.4 nozzle",
+    "from": "User",
+    "instantiation": "true",
+    "version": "2.3.0.0",
+    "print_settings_id": "0.20mm Standard K2 Moonraker (user)",
+    "enable_prime_tower": "0"
+}

@@ -1,0 +1,31 @@
+openk2 status
+  installed:        yes (built 2026-10-16 03:50:16 from k2ctl 26e3c37-dirty) at /mnt/UDISK/openk2
+  mode:             open
+  print_stats:      standby
+  /etc/init.d/openk2: present yes, autostart yes
+  k2core: running pid 40002004000200
+  k2screen: installed, not running
+  k2cam: installed, not running
+  stock autostart:
+    device_manager: no
+    refresh_device_status: no
+    adbd: no
+    webrtc: no
+    mdns: yes
+    app: no
+  stock running:    none of the ones switch stops
+  watchdog Monitor: no
+  hosts block:      yes
+  nsswitch hosts:   hosts: files dns
+  route 172.23.88.101: unreachable yes
+  route 47.253.214.226: unreachable yes
+  iptables chain:   yes, in OUTPUT yes
+  adb TCP 5037:     listening no
+  camera override:  yes
+  Klipper includes:
+    k2core_hook.cfg: included: in printer.cfg, Klipper loads it at the next power cycle
+    k2cam.cfg: included: in printer.cfg, Klipper loads it at the next power cycle
+    k2cam-m5001.cfg: included: in printer.cfg, Klipper loads it at the next power cycle
+  NTP servers:      0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org (use_dhcp 0)
+  keepers:          klippy=4000100 moonraker=4000101 k2ctl=4000102
+  log:              /mnt/UDISK/openk2/log/openk2.log

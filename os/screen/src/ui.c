@@ -1,0 +1,350 @@
+// The shell around every screen: status bar on top, navigation at the bottom, screens in
+// between. Screens are built once and hidden; a 200 ms timer feeds the visible one the
+// latest printer state.
+#include "ui.h"
+#include "hal.h"
+#include "k2core.h"
+#include "fx.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+typedef struct {
+    const char *name;
+    const char *icon;
+    void (*create)(lv_obj_t *parent);
+    void (*update)(const printer_t *p);
+    void (*show)(void);
+} scr_def_t;
+
+static const scr_def_t SCREENS[SCR_COUNT] = {
+    [SCR_HOME]     = { "Home",     LV_SYMBOL_HOME,      home_create,     home_update,     NULL },
+    [SCR_FILES]    = { "Files",    LV_SYMBOL_DIRECTORY, files_create,    files_update,    files_show },
+    [SCR_TEMPS]    = { "Temps",    LV_SYMBOL_CHARGE,    temps_create,    temps_update,    NULL },
+    [SCR_MOVE]     = { "Move",     LV_SYMBOL_GPS,       move_create,     move_update,     NULL },
+    [SCR_CFS]      = { "CFS",      LV_SYMBOL_LIST,      cfs_create,      cfs_update,      NULL },
+    [SCR_FANS]     = { "Fans",     LV_SYMBOL_REFRESH,   fans_create,     fans_update,     NULL },
+    [SCR_COSTS]    = { "Costs",    LV_SYMBOL_FILE,      costs_create,    costs_update,    costs_show },
+    [SCR_K2CTL]    = { "k2ctl",    LV_SYMBOL_WIFI,      k2ctl_create,    k2ctl_update,    k2ctl_show },
+    [SCR_SETTINGS] = { "Settings", LV_SYMBOL_SETTINGS,  settings_create, settings_update, NULL },
+};
+
+static lv_obj_t *root, *content, *pages[SCR_COUNT], *navbtn[SCR_COUNT];
+static lv_obj_t *sb_title, *sb_pill, *sb_msg, *sb_moon, *sb_k2, *sb_clock, *toast;
+static scr_id_t cur = SCR_HOME;
+static lv_timer_t *tick;
+static lv_timer_t *toast_timer;
+
+bool ui_busy(const printer_t *p) { return !strcmp(p->pstate, "printing") || !strcmp(p->pstate, "paused"); }
+scr_id_t ui_current(void) { return cur; }
+
+// ---- status bar ----
+static void fault_cb(lv_event_t *e) { k2core_faults_dialog(); }
+
+static void build_statusbar(void)
+{
+    lv_obj_t *sb = mk_box(root);
+    place(sb, "statusbar");
+    lv_obj_set_style_bg_color(sb, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(sb, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_hor(sb, 12, 0);
+    lv_obj_set_flex_flow(sb, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(sb, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(sb, 10, 0);
+
+    // app mark: small rounded square in the spectrum colors
+    lv_obj_t *mark = mk_box(sb);
+    lv_obj_set_size(mark, 26, 26);
+    lv_obj_set_style_radius(mark, 7, 0);
+    lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(mark, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_bg_grad_color(mark, lv_color_hex(C_SPEC5), 0);
+    lv_obj_set_style_bg_grad_dir(mark, LV_GRAD_DIR_VER, 0);
+    lv_obj_t *k = mk_label(mark, F12, C_BG_DEEP, "K2");
+    lv_obj_center(k);
+
+    sb_title = mk_label(sb, F20, C_TEXT, "Creality K2");
+    sb_pill = mk_pill(sb);
+    sb_msg = mk_label(sb, F14, C_MUTED, "");
+    lv_obj_set_flex_grow(sb_msg, 1);
+    lv_obj_add_flag(sb_msg, LV_OBJ_FLAG_CLICKABLE);       // tap a fault to see and acknowledge it
+    lv_obj_add_event_cb(sb_msg, fault_cb, LV_EVENT_CLICKED, NULL);
+    lv_label_set_long_mode(sb_msg, LV_LABEL_LONG_DOT);
+    if (layout_portrait()) lv_obj_add_flag(sb_title, LV_OBJ_FLAG_HIDDEN);
+
+    sb_moon = mk_dot(sb);
+    mk_label(sb, F12, C_MUTED, "MOONRAKER");
+    sb_k2 = mk_dot(sb);
+    mk_label(sb, F12, C_MUTED, "K2CTL");
+    sb_clock = mk_label(sb, F16, C_TEXT, "--:--");
+
+    // spectrum hairline under the bar, k2ctl's mark; it sweeps while printing
+    rect_t r = layout("statusbar");
+    fx_stripe(root, r.x, r.y + r.h - 2, r.w);
+}
+
+static void update_statusbar(const printer_t *p)
+{
+    const char *st = !p->moon_up ? "offline" : strcmp(p->klippy, "ready") ? p->klippy : p->pstate;
+    pill_set(sb_pill, st);
+    dot_set(sb_moon, p->moon_up);
+    dot_set(sb_k2, p->k2ctl_up);
+    char msg[200] = "";
+    if (p->fault[0]) snprintf(msg, sizeof msg, LV_SYMBOL_WARNING " %s", p->fault);
+    else if (p->prep_running) snprintf(msg, sizeof msg, "Preparing: %s (%d/%d)", p->prep_stage, p->prep_done, p->prep_total);
+    else if (p->moon_up && strcmp(p->klippy, "ready") && p->klippy_msg[0]) snprintf(msg, sizeof msg, "%s", p->klippy_msg);
+    else if (p->pmessage[0]) snprintf(msg, sizeof msg, "%s", p->pmessage);
+    char *nl = strchr(msg, '\n');
+    if (nl) *nl = 0;
+    lbl_set(sb_msg, msg);
+    lbl_color(sb_msg, p->fault[0] ? C_BAD : C_MUTED);
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    lbl_setf(sb_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+// ---- navigation ----
+static void nav_cb(lv_event_t *e) { ui_show((scr_id_t)(intptr_t)lv_event_get_user_data(e)); }
+
+static void build_navbar(void)
+{
+    lv_obj_t *nb = mk_box(root);
+    place(nb, "navbar");
+    lv_obj_set_style_bg_color(nb, lv_color_hex(C_BG_DEEP), 0);
+    lv_obj_set_style_bg_opa(nb, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_side(nb, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(nb, 1, 0);
+    lv_obj_set_style_border_color(nb, lv_color_white(), 0);
+    lv_obj_set_style_border_opa(nb, OPA_LINE, 0);
+    lv_obj_set_style_pad_all(nb, 4, 0);
+    lv_obj_set_style_pad_column(nb, 4, 0);
+    lv_obj_set_flex_flow(nb, LV_FLEX_FLOW_ROW);
+    for (int i = 0; i < SCR_COUNT; i++) {
+        lv_obj_t *b = lv_button_create(nb);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_height(b, LV_PCT(100));
+        lv_obj_set_style_radius(b, 9, 0);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x10303a), LV_STATE_CHECKED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(b, lv_color_hex(C_PANEL3), LV_STATE_PRESSED);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, LV_STATE_PRESSED);
+        lbl_color(b, C_MUTED);
+        lv_obj_set_style_text_color(b, lv_color_hex(C_ACCENT), LV_STATE_CHECKED);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(b, 3, 0);
+        lv_obj_t *ic = lv_label_create(b);
+        lv_obj_set_style_text_font(ic, F20, 0);
+        lbl_set(ic, SCREENS[i].icon);
+        lv_obj_t *tx = lv_label_create(b);
+        lv_obj_set_style_text_font(tx, F12, 0);
+        lbl_set(tx, SCREENS[i].name);
+        lv_obj_add_event_cb(b, nav_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        fx_button(b);
+        navbtn[i] = b;
+    }
+}
+
+void ui_show(scr_id_t id)
+{
+    if (id >= SCR_COUNT) return;
+    prof_mark("ui_show");
+    scr_id_t from = cur;
+    cur = id;
+    for (int i = 0; i < SCR_COUNT; i++) {
+        if (i == (int)id) lv_obj_add_state(navbtn[i], LV_STATE_CHECKED);
+        else lv_obj_remove_state(navbtn[i], LV_STATE_CHECKED);
+    }
+    // fresh data first, so the slide shows the page as it will look
+    if (SCREENS[id].show) SCREENS[id].show();
+    printer_t p;
+    state_get(&p);
+    if (SCREENS[id].update) SCREENS[id].update(&p);
+    for (int i = 0; i < SCR_COUNT; i++)
+        if (i != (int)id && i != (int)from) vis(pages[i], false);
+    if (from != id && !lv_obj_has_flag(pages[from], LV_OBJ_FLAG_HIDDEN))
+        fx_transition(pages[from], pages[id], id > from ? 1 : -1);
+    else
+        vis(pages[id], true);
+}
+
+static void tick_cb(lv_timer_t *t)
+{
+    (void)t;
+    printer_t p;
+    state_get(&p);
+    update_statusbar(&p);
+    // the model view keeps tracking the print while other screens are open
+    fx_tick(&p);
+    model_update(&p);
+    files_poll(&p);
+    k2core_tick();
+    if (SCREENS[cur].update) SCREENS[cur].update(&p);
+    hal_sleep_check(false);
+}
+
+static void build(void)
+{
+    root = lv_obj_create(NULL);
+    lv_obj_remove_style_all(root);
+    lv_obj_set_style_bg_color(root, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lbl_color(root, C_TEXT);
+    lv_obj_set_style_text_font(root, F16, 0);
+    // soft cyan glow in the top-left corner, like the dashboard's background
+    lv_obj_set_style_bg_grad_color(root, lv_color_hex(0x071820), 0);
+    lv_obj_set_style_bg_grad_dir(root, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_main_stop(root, 255, 0);
+    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+
+    theme_level(fx_level());
+    fx_build(root);                    // particle field first, so it sits behind everything
+    build_statusbar();
+    content = mk_box(root);
+    place(content, "content");
+    for (int i = 0; i < SCR_COUNT; i++) {
+        pages[i] = mk_box(content);
+        lv_obj_set_size(pages[i], LV_PCT(100), LV_PCT(100));
+        SCREENS[i].create(pages[i]);
+    }
+    build_navbar();
+    lv_screen_load(root);
+    ui_show(cur);
+}
+
+void ui_init(void)
+{
+    theme_init(lv_display_get_default());
+    fx_init();
+    build();
+    fx_overlay();
+    tick = lv_timer_create(tick_cb, 200, NULL);
+}
+
+void ui_rebuild(void)
+{
+    prof_mark("ui_rebuild");
+    lv_obj_t *old = root;
+    toast = NULL;
+    build();
+    lv_obj_delete(old);
+}
+
+// ---- toast ----
+static void toast_hide(lv_timer_t *t)
+{
+    (void)t;
+    if (toast) lv_obj_add_flag(toast, LV_OBJ_FLAG_HIDDEN);
+    toast_timer = NULL;
+}
+
+void ui_toast_fmt(bool error, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "k2screen: %s\n", buf);
+    if (!root) return;
+    if (!toast) {
+        toast = lv_label_create(lv_layer_top());
+        lv_obj_set_style_bg_opa(toast, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(toast, 9, 0);
+        lv_obj_set_style_pad_hor(toast, 16, 0);
+        lv_obj_set_style_pad_ver(toast, 10, 0);
+        lv_obj_set_style_border_width(toast, 1, 0);
+        lv_obj_set_style_text_font(toast, F16, 0);
+        lv_obj_set_width(toast, LV_SIZE_CONTENT);
+        lv_obj_set_style_max_width(toast, lv_display_get_horizontal_resolution(NULL) - 40, 0);
+        lv_label_set_long_mode(toast, LV_LABEL_LONG_WRAP);
+    }
+    uint32_t c = error ? C_BAD : C_ACCENT;
+    lv_obj_set_style_bg_color(toast, lv_color_hex(error ? 0x2a1015 : 0x0c2630), 0);
+    lv_obj_set_style_border_color(toast, lv_color_hex(c), 0);
+    lbl_color(toast, C_TEXT);
+    lbl_set(toast, buf);
+    lv_obj_remove_flag(toast, LV_OBJ_FLAG_HIDDEN);
+    rect_t nb = layout("navbar");
+    lv_obj_align(toast, LV_ALIGN_TOP_MID, 0, nb.y - 56);
+    if (toast_timer) lv_timer_delete(toast_timer);
+    toast_timer = lv_timer_create(toast_hide, error ? 6000 : 3000, NULL);
+    lv_timer_set_repeat_count(toast_timer, 1);
+}
+
+// ---- modal dialogs ----
+static void modal_close_cb(lv_event_t *e) { ui_modal_close((lv_obj_t *)lv_event_get_user_data(e)); }
+
+lv_obj_t *ui_modal(const char *title, int w, int h, lv_obj_t **body)
+{
+    lv_obj_t *bg = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(bg);
+    lv_obj_set_size(bg, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(bg, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(bg, 170, 0);
+    lv_obj_add_flag(bg, LV_OBJ_FLAG_CLICKABLE);     // swallow taps behind the dialog
+    int sw = lv_display_get_horizontal_resolution(NULL), sh = lv_display_get_vertical_resolution(NULL);
+    if (w > sw - 16) w = sw - 16;
+    if (h > sh - 16) h = sh - 16;
+    lv_obj_t *box = mk_card(bg);
+    lv_obj_set_size(box, w, h);
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, lv_color_hex(C_ELEV), 0);
+    lv_obj_set_style_border_opa(box, OPA_LINE2, 0);
+    lv_obj_set_style_pad_all(box, 14, 0);
+    lv_obj_t *hd = mk_box(box);
+    lv_obj_set_size(hd, LV_PCT(100), 36);
+    lv_obj_t *t = mk_label(hd, F20, C_TEXT, title);
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_width(t, w - 100);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    lv_obj_t *x = mk_btn(hd, LV_SYMBOL_CLOSE, NULL, BTN_GHOST);
+    lv_obj_align(x, LV_ALIGN_RIGHT_MID, 6, 0);
+    lv_obj_add_event_cb(x, modal_close_cb, LV_EVENT_CLICKED, bg);
+    lv_obj_t *b = mk_box(box);
+    lv_obj_set_pos(b, 0, 42);
+    lv_obj_set_size(b, w - 30, h - 30 - 42);
+    *body = b;
+    return bg;
+}
+
+void ui_modal_close(lv_obj_t *bg)
+{
+    if (bg) lv_obj_delete_async(bg);
+}
+
+typedef struct { confirm_cb cb; void *ud; lv_obj_t *bg; } confirm_t;
+
+static void confirm_ok(lv_event_t *e)
+{
+    confirm_t *c = lv_event_get_user_data(e);
+    confirm_cb cb = c->cb;
+    void *ud = c->ud;
+    ui_modal_close(c->bg);
+    if (cb) cb(ud);
+}
+
+static void confirm_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+
+void ui_confirm(const char *title, const char *body, const char *ok, bool danger, confirm_cb cb, void *ud)
+{
+    lv_obj_t *b;
+    lv_obj_t *bg = ui_modal(title, 460, 270, &b);
+    lv_obj_t *t = mk_label(b, F16, C_MUTED, body);
+    lv_obj_set_width(t, LV_PCT(100));
+    lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    confirm_t *c = lv_malloc(sizeof *c);
+    c->cb = cb; c->ud = ud; c->bg = bg;
+    lv_obj_add_event_cb(bg, confirm_free, LV_EVENT_DELETE, c);
+    lv_obj_t *cancel = mk_btn(b, NULL, "Cancel", BTN_NORMAL);
+    lv_obj_set_size(cancel, 150, 52);
+    lv_obj_align(cancel, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_event_cb(cancel, modal_close_cb, LV_EVENT_CLICKED, bg);
+    lv_obj_t *go = mk_btn(b, NULL, ok, danger ? BTN_DANGER : BTN_PRIMARY);
+    lv_obj_set_size(go, 200, 52);
+    lv_obj_align(go, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_add_event_cb(go, confirm_ok, LV_EVENT_CLICKED, c);
+}

@@ -1,0 +1,2 @@
+#!/bin/sh
+echo "udhcpc $*" >> "${OPENK2_ROOT:?}/.netlog"

@@ -1,0 +1,41 @@
+# openk2 settings. Installed once as /mnt/UDISK/openk2/etc/openk2.conf (install never overwrites
+# it). Plain shell, read by `openk2` and /etc/init.d/openk2. Uncomment to change a default.
+# After a change: `openk2 switch` again (idempotent) applies it.
+
+# Moonraker, used to refuse changes while a print is running or paused.
+#OPENK2_MOONRAKER=http://127.0.0.1:7125
+
+# NTP servers for busybox ntpd (UCI system.ntp). The stock list has two servers in China.
+# A LAN server (router or NAS) by IP works without DNS.
+#OPENK2_NTP_SERVERS="0.pool.ntp.org 1.pool.ntp.org 2.pool.ntp.org"
+# 1 also uses NTP servers handed out by DHCP.
+#OPENK2_NTP_USE_DHCP=0
+
+# 1 blocks the Creality cloud hosts (hosts file, unreachable routes; iptables too on an image that
+# has it, the K2 doesn't).
+#OPENK2_NOCLOUD=1
+# More host names to block, space separated.
+#OPENK2_EXTRA_HOSTS=""
+# Addresses blocked by route (and iptables). The first is the fixed address Klipper's load_ai.py
+# posts photos to, the second was the cloud MQTT broker on 2026-10-15.
+#OPENK2_BLOCK_IPS="172.23.88.101 47.253.214.226"
+# 1 rejects plain MQTT (TCP 1883) to anything outside private address ranges (needs iptables).
+#OPENK2_BLOCK_MQTT=1
+
+# off: adbd stopped and its autostart removed (it listens on 0.0.0.0:5037). keep: leave it alone.
+#OPENK2_ADB=off
+# 1 also stops the stock mdns responder (it announces the serial number). k2core may publish its own.
+#OPENK2_STOP_MDNS=0
+
+# auto: start wpa_supplicant and udhcpc for wlan0 when nothing else has (wifi-server did this on
+# stock). off: never touch Wi-Fi.
+#OPENK2_WIFI=auto
+
+# Seconds to wait after stopping the stock userland, to prove nothing restarts it. One Monitor
+# cycle is about 12.5 s.
+#OPENK2_SETTLE=15
+
+# Extra arguments for our daemons (read by /etc/init.d/openk2).
+#OPENK2_K2CORE_ARGS=""
+#OPENK2_K2SCREEN_ARGS=""
+#OPENK2_K2CAM_ARGS=""

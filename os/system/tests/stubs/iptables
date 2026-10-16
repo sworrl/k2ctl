@@ -1,0 +1,16 @@
+#!/bin/sh
+# iptables stand-in: rules as lines "CHAIN args" in $OPENK2_ROOT/.iptables, chains as "chain NAME".
+R=${OPENK2_ROOT:?}
+db="$R/.iptables"; touch "$db"
+[ "$1" = -n ] && shift
+op=$1; c=$2; shift 2
+case "$op" in
+  -L) grep -qx "chain $c" "$db" ;;
+  -N) grep -qx "chain $c" "$db" && exit 1; echo "chain $c" >> "$db" ;;
+  -F) grep -v "^$c " "$db" > "$db.t"; mv "$db.t" "$db" ;;
+  -X) grep -vx "chain $c" "$db" > "$db.t"; mv "$db.t" "$db" ;;
+  -A) echo "$c $*" >> "$db" ;;
+  -I) shift; echo "$c $*" >> "$db" ;;
+  -C) grep -qx "$c $*" "$db" ;;
+  -D) n=$(grep -nx "$c $*" "$db" | head -n 1 | cut -d: -f1); [ -n "$n" ] || exit 1; sed "${n}d" "$db" > "$db.t"; mv "$db.t" "$db" ;;
+esac

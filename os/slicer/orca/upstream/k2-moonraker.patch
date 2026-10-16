@@ -1,0 +1,1313 @@
+diff --git a/resources/profiles/Creality.json b/resources/profiles/Creality.json
+index e2fbd27d..c35b2831 100644
+--- a/resources/profiles/Creality.json
++++ b/resources/profiles/Creality.json
+@@ -1,6 +1,6 @@
+ {
+ 	"name": "Creality",
+-	"version": "02.03.02.87",
++	"version": "02.03.02.88",
+ 	"force_update": "0",
+ 	"description": "Creality configurations",
+ 	"machine_model_list": [
+@@ -1458,6 +1458,42 @@
+ 			"name": "fdm_process_creality_common_1_0",
+ 			"sub_path": "process/fdm_process_creality_common_1_0.json"
+ 		},
++		{
++			"name": "0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.12mm Detail @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.12mm Detail @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.20mm Standard @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.20mm Standard @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.24mm Draft @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.24mm Draft @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "process/0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "0.30mm Standard @Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "process/0.30mm Standard @Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "0.40mm Standard @Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "process/0.40mm Standard @Creality K2 Moonraker 0.8 nozzle.json"
++		},
+ 		{
+ 			"name": "0.08mm SuperDetail @Creality K2 0.2 nozzle",
+ 			"sub_path": "process/0.08mm SuperDetail @Creality K2 0.2 nozzle.json"
+@@ -1897,6 +1933,54 @@
+ 		{
+ 			"name": "0.36mm Chunky @Creality Ender5Pro (2019) 1.0",
+ 			"sub_path": "process/0.36mm Chunky @Creality Ender5Pro (2019) 1.0.json"
++		},
++		{
++			"name": "0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle",
++			"sub_path": "process/0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle.json"
++		},
++		{
++			"name": "0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle",
++			"sub_path": "process/0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle.json"
++		},
++		{
++			"name": "0.12mm Detail @Creality K2 Moonraker 0.2 nozzle",
++			"sub_path": "process/0.12mm Detail @Creality K2 Moonraker 0.2 nozzle.json"
++		},
++		{
++			"name": "0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle",
++			"sub_path": "process/0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle.json"
++		},
++		{
++			"name": "0.18mm Detail @Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "process/0.18mm Detail @Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "0.24mm Detail @Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "process/0.24mm Detail @Creality K2 Moonraker 0.8 nozzle.json"
++		},
++		{
++			"name": "0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "process/0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "process/0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle.json"
++		},
++		{
++			"name": "0.36mm Draft @Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "process/0.36mm Draft @Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "process/0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "0.48mm Draft @Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "process/0.48mm Draft @Creality K2 Moonraker 0.8 nozzle.json"
++		},
++		{
++			"name": "0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "process/0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle.json"
+ 		}
+ 	],
+ 	"filament_list": [
+@@ -5477,6 +5561,22 @@
+ 		{
+ 			"name": "Creality Sermoon V1 Pro 0.4 nozzle",
+ 			"sub_path": "machine/Creality Sermoon V1 Pro 0.4 nozzle.json"
++		},
++		{
++			"name": "Creality K2 Moonraker 0.2 nozzle",
++			"sub_path": "machine/Creality K2 Moonraker 0.2 nozzle.json"
++		},
++		{
++			"name": "Creality K2 Moonraker 0.4 nozzle",
++			"sub_path": "machine/Creality K2 Moonraker 0.4 nozzle.json"
++		},
++		{
++			"name": "Creality K2 Moonraker 0.6 nozzle",
++			"sub_path": "machine/Creality K2 Moonraker 0.6 nozzle.json"
++		},
++		{
++			"name": "Creality K2 Moonraker 0.8 nozzle",
++			"sub_path": "machine/Creality K2 Moonraker 0.8 nozzle.json"
+ 		}
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-ABS @K2-all.json b/resources/profiles/Creality/filament/CR-ABS @K2-all.json
+index 2ffd9662..5a310cda 100644
+--- a/resources/profiles/Creality/filament/CR-ABS @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-ABS @K2-all.json	
+@@ -155,7 +155,10 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-PETG @K2-all.json b/resources/profiles/Creality/filament/CR-PETG @K2-all.json
+index c53735d1..15d3846e 100644
+--- a/resources/profiles/Creality/filament/CR-PETG @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-PETG @K2-all.json	
+@@ -150,7 +150,10 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-PLA @K2-all.json b/resources/profiles/Creality/filament/CR-PLA @K2-all.json
+index fbcb4cfb..435bd468 100644
+--- a/resources/profiles/Creality/filament/CR-PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-PLA @K2-all.json	
+@@ -157,6 +157,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-PLA Fluo @K2-all.json b/resources/profiles/Creality/filament/CR-PLA Fluo @K2-all.json
+index 179e2c94..4e61d8eb 100644
+--- a/resources/profiles/Creality/filament/CR-PLA Fluo @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-PLA Fluo @K2-all.json	
+@@ -154,6 +154,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-PLA Matte @K2-all.json b/resources/profiles/Creality/filament/CR-PLA Matte @K2-all.json
+index 9569a1ce..c0dac77d 100644
+--- a/resources/profiles/Creality/filament/CR-PLA Matte @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-PLA Matte @K2-all.json	
+@@ -157,6 +157,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-Silk @K2-all.json b/resources/profiles/Creality/filament/CR-Silk @K2-all.json
+index 49486812..b451e1da 100644
+--- a/resources/profiles/Creality/filament/CR-Silk @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-Silk @K2-all.json	
+@@ -158,6 +158,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/CR-TPU @K2-all.json b/resources/profiles/Creality/filament/CR-TPU @K2-all.json
+index 5ba623ff..c63aabad 100644
+--- a/resources/profiles/Creality/filament/CR-TPU @K2-all.json	
++++ b/resources/profiles/Creality/filament/CR-TPU @K2-all.json	
+@@ -168,6 +168,7 @@
+ 	"pressure_advance": "0.4",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/EN-PLA+ @K2-all.json b/resources/profiles/Creality/filament/EN-PLA+ @K2-all.json
+index 1b3877c9..d0fe1033 100644
+--- a/resources/profiles/Creality/filament/EN-PLA+ @K2-all.json	
++++ b/resources/profiles/Creality/filament/EN-PLA+ @K2-all.json	
+@@ -154,6 +154,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/ENDER FAST PLA @K2-all.json b/resources/profiles/Creality/filament/ENDER FAST PLA @K2-all.json
+index cc020aeb..ac31513c 100644
+--- a/resources/profiles/Creality/filament/ENDER FAST PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/ENDER FAST PLA @K2-all.json	
+@@ -158,6 +158,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Ender-PLA @K2-all.json b/resources/profiles/Creality/filament/Ender-PLA @K2-all.json
+index 364a6e25..15d0b575 100644
+--- a/resources/profiles/Creality/filament/Ender-PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Ender-PLA @K2-all.json	
+@@ -151,6 +151,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic ABS @Creality K2-all.json b/resources/profiles/Creality/filament/Generic ABS @Creality K2-all.json
+index 0674bc10..03c52b5a 100644
+--- a/resources/profiles/Creality/filament/Generic ABS @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic ABS @Creality K2-all.json	
+@@ -23,8 +23,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Pro 0.2 nozzle",
+ 		"Creality K2 Pro 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic ABS @K2-all.json b/resources/profiles/Creality/filament/Generic ABS @K2-all.json
+index 15ecff73..65ded779 100644
+--- a/resources/profiles/Creality/filament/Generic ABS @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic ABS @K2-all.json	
+@@ -156,6 +156,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic ASA @Creality K2-all.json b/resources/profiles/Creality/filament/Generic ASA @Creality K2-all.json
+index a3b9c1bb..ddab30f3 100644
+--- a/resources/profiles/Creality/filament/Generic ASA @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic ASA @Creality K2-all.json	
+@@ -23,8 +23,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+ 		"Creality K2 Plus 0.8 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic ASA @K2-all.json b/resources/profiles/Creality/filament/Generic ASA @K2-all.json
+index 0b12417a..8648ce8c 100644
+--- a/resources/profiles/Creality/filament/Generic ASA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic ASA @K2-all.json	
+@@ -162,6 +162,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic BVOH @K2-all.json b/resources/profiles/Creality/filament/Generic BVOH @K2-all.json
+index bd5c265c..a0abe99f 100644
+--- a/resources/profiles/Creality/filament/Generic BVOH @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic BVOH @K2-all.json	
+@@ -137,6 +137,7 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"filament_adhesiveness_category": "797",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PA @K2-all.json b/resources/profiles/Creality/filament/Generic PA @K2-all.json
+index 8993af31..e2368661 100644
+--- a/resources/profiles/Creality/filament/Generic PA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PA @K2-all.json	
+@@ -189,6 +189,7 @@
+ 	"pressure_advance": "0.058",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PA-CF @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PA-CF @Creality K2-all.json
+index 7b3b8d74..741e4b76 100644
+--- a/resources/profiles/Creality/filament/Generic PA-CF @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PA-CF @Creality K2-all.json	
+@@ -20,9 +20,13 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Pro 0.2 nozzle",
+ 		"Creality K2 Pro 0.4 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PAHT-CF @K2-all.json b/resources/profiles/Creality/filament/Generic PAHT-CF @K2-all.json
+index 4756391f..fa1f893f 100644
+--- a/resources/profiles/Creality/filament/Generic PAHT-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PAHT-CF @K2-all.json	
+@@ -177,6 +177,7 @@
+ 	"pressure_advance": "0.036",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PET @K2-all.json b/resources/profiles/Creality/filament/Generic PET @K2-all.json
+index 13dbc779..8cbb9b36 100644
+--- a/resources/profiles/Creality/filament/Generic PET @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PET @K2-all.json	
+@@ -186,6 +186,7 @@
+ 	"pressure_advance": "0.1",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PETG @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PETG @Creality K2-all.json
+index 45a308e5..5880a58e 100644
+--- a/resources/profiles/Creality/filament/Generic PETG @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PETG @Creality K2-all.json	
+@@ -56,8 +56,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Pro 0.2 nozzle",
+ 		"Creality K2 Pro 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PETG @K2-all.json b/resources/profiles/Creality/filament/Generic PETG @K2-all.json
+index 3d1e74f0..0483cd15 100644
+--- a/resources/profiles/Creality/filament/Generic PETG @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PETG @K2-all.json	
+@@ -146,6 +146,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PETG-CF @K2-all.json b/resources/profiles/Creality/filament/Generic PETG-CF @K2-all.json
+index 72452d8a..547beb13 100644
+--- a/resources/profiles/Creality/filament/Generic PETG-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PETG-CF @K2-all.json	
+@@ -133,6 +133,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PETG-GF @K2-all.json b/resources/profiles/Creality/filament/Generic PETG-GF @K2-all.json
+index 8a5ffa2a..50400920 100644
+--- a/resources/profiles/Creality/filament/Generic PETG-GF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PETG-GF @K2-all.json	
+@@ -139,6 +139,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PLA @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PLA @Creality K2-all.json
+index 12587969..6b1495fd 100644
+--- a/resources/profiles/Creality/filament/Generic PLA @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA @Creality K2-all.json	
+@@ -50,8 +50,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Pro 0.2 nozzle",
+ 		"Creality K2 Pro 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PLA @K2-all.json b/resources/profiles/Creality/filament/Generic PLA @K2-all.json
+index ab794d1d..6e445225 100644
+--- a/resources/profiles/Creality/filament/Generic PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA @K2-all.json	
+@@ -155,6 +155,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PLA High Speed @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PLA High Speed @Creality K2-all.json
+index 66d24a63..5aed1634 100644
+--- a/resources/profiles/Creality/filament/Generic PLA High Speed @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA High Speed @Creality K2-all.json	
+@@ -12,9 +12,13 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.4 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PLA Matte @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PLA Matte @Creality K2-all.json
+index 373a18ac..93fd878c 100644
+--- a/resources/profiles/Creality/filament/Generic PLA Matte @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA Matte @Creality K2-all.json	
+@@ -12,9 +12,13 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.4 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PLA Silk @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PLA Silk @Creality K2-all.json
+index aa2de4a0..7cfd705a 100644
+--- a/resources/profiles/Creality/filament/Generic PLA Silk @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA Silk @Creality K2-all.json	
+@@ -12,9 +12,13 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.4 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PLA-CF @Creality K2-all.json b/resources/profiles/Creality/filament/Generic PLA-CF @Creality K2-all.json
+index e910381a..b6bf28b9 100644
+--- a/resources/profiles/Creality/filament/Generic PLA-CF @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA-CF @Creality K2-all.json	
+@@ -17,8 +17,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+ 		"Creality K2 Plus 0.8 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic PLA-CF @K2-all.json b/resources/profiles/Creality/filament/Generic PLA-CF @K2-all.json
+index e234a961..f70db355 100644
+--- a/resources/profiles/Creality/filament/Generic PLA-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA-CF @K2-all.json	
+@@ -159,6 +159,7 @@
+ 	"pressure_advance": "0.05",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PLA-Silk @K2-all.json b/resources/profiles/Creality/filament/Generic PLA-Silk @K2-all.json
+index 3806eba2..9b9eed06 100644
+--- a/resources/profiles/Creality/filament/Generic PLA-Silk @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PLA-Silk @K2-all.json	
+@@ -155,6 +155,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PP @K2-all.json b/resources/profiles/Creality/filament/Generic PP @K2-all.json
+index 5b033c2b..c6359743 100644
+--- a/resources/profiles/Creality/filament/Generic PP @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PP @K2-all.json	
+@@ -135,6 +135,7 @@
+ 	"pressure_advance": "0.08",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic PVA @K2-all.json b/resources/profiles/Creality/filament/Generic PVA @K2-all.json
+index 246340a8..b25a5577 100644
+--- a/resources/profiles/Creality/filament/Generic PVA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic PVA @K2-all.json	
+@@ -136,6 +136,7 @@
+ 	"pressure_advance": "0.05",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Generic TPU @Creality K2-all.json b/resources/profiles/Creality/filament/Generic TPU @Creality K2-all.json
+index f1d34a4e..805986b3 100644
+--- a/resources/profiles/Creality/filament/Generic TPU @Creality K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic TPU @Creality K2-all.json	
+@@ -38,8 +38,11 @@
+ 	],
+ 	"compatible_printers": [
+ 		"Creality K2 0.2 nozzle",
++		"Creality K2 Moonraker 0.2 nozzle",
+ 		"Creality K2 0.6 nozzle",
++		"Creality K2 Moonraker 0.6 nozzle",
+ 		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle",
+ 		"Creality K2 Plus 0.2 nozzle",
+ 		"Creality K2 Plus 0.6 nozzle",
+ 		"Creality K2 Plus 0.8 nozzle",
+diff --git a/resources/profiles/Creality/filament/Generic TPU @K2-all.json b/resources/profiles/Creality/filament/Generic TPU @K2-all.json
+index 5b724224..55f2f1f1 100644
+--- a/resources/profiles/Creality/filament/Generic TPU @K2-all.json	
++++ b/resources/profiles/Creality/filament/Generic TPU @K2-all.json	
+@@ -159,6 +159,7 @@
+ 	"pressure_advance": "0.3",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/HP-ASA @K2-all.json b/resources/profiles/Creality/filament/HP-ASA @K2-all.json
+index da6c53d8..f333a211 100644
+--- a/resources/profiles/Creality/filament/HP-ASA @K2-all.json	
++++ b/resources/profiles/Creality/filament/HP-ASA @K2-all.json	
+@@ -159,6 +159,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/HP-TPU @K2-all.json b/resources/profiles/Creality/filament/HP-TPU @K2-all.json
+index 6e2f542b..6f9fa436 100644
+--- a/resources/profiles/Creality/filament/HP-TPU @K2-all.json	
++++ b/resources/profiles/Creality/filament/HP-TPU @K2-all.json	
+@@ -161,7 +161,10 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper ABS @K2-all.json b/resources/profiles/Creality/filament/Hyper ABS @K2-all.json
+index 7b0696e3..7c8a890f 100644
+--- a/resources/profiles/Creality/filament/Hyper ABS @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper ABS @K2-all.json	
+@@ -160,6 +160,7 @@
+ 	"pressure_advance": "0.03",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper L-W PLA @K2-all.json b/resources/profiles/Creality/filament/Hyper L-W PLA @K2-all.json
+index 36aa61a7..8f7750b2 100644
+--- a/resources/profiles/Creality/filament/Hyper L-W PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper L-W PLA @K2-all.json	
+@@ -162,6 +162,7 @@
+ 	"pressure_advance": "0.1",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper Luminous @K2-all.json b/resources/profiles/Creality/filament/Hyper Luminous @K2-all.json
+index d1f28127..d1436ed1 100644
+--- a/resources/profiles/Creality/filament/Hyper Luminous @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper Luminous @K2-all.json	
+@@ -156,7 +156,10 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper Marble @K2-all.json b/resources/profiles/Creality/filament/Hyper Marble @K2-all.json
+index db381666..4cf6368e 100644
+--- a/resources/profiles/Creality/filament/Hyper Marble @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper Marble @K2-all.json	
+@@ -157,6 +157,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PAHT-CF @K2-all.json b/resources/profiles/Creality/filament/Hyper PAHT-CF @K2-all.json
+index 7077971f..d7d28156 100644
+--- a/resources/profiles/Creality/filament/Hyper PAHT-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PAHT-CF @K2-all.json	
+@@ -177,6 +177,7 @@
+ 	"pressure_advance": "0.036",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PETG @K2-all.json b/resources/profiles/Creality/filament/Hyper PETG @K2-all.json
+index a65c05ac..90c8013b 100644
+--- a/resources/profiles/Creality/filament/Hyper PETG @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PETG @K2-all.json	
+@@ -141,6 +141,7 @@
+ 	"pressure_advance": "0.05",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PETG-CF @K2-all.json b/resources/profiles/Creality/filament/Hyper PETG-CF @K2-all.json
+index 95358785..35b94ab5 100644
+--- a/resources/profiles/Creality/filament/Hyper PETG-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PETG-CF @K2-all.json	
+@@ -136,6 +136,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PETG-GF @K2-all.json b/resources/profiles/Creality/filament/Hyper PETG-GF @K2-all.json
+index 6e883d66..14688ee1 100644
+--- a/resources/profiles/Creality/filament/Hyper PETG-GF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PETG-GF @K2-all.json	
+@@ -136,6 +136,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PLA @K2-all.json b/resources/profiles/Creality/filament/Hyper PLA @K2-all.json
+index ff2f92da..17fa08f4 100644
+--- a/resources/profiles/Creality/filament/Hyper PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PLA @K2-all.json	
+@@ -151,7 +151,10 @@
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper PLA-CF @K2-all.json b/resources/profiles/Creality/filament/Hyper PLA-CF @K2-all.json
+index ef5c46b6..a24285df 100644
+--- a/resources/profiles/Creality/filament/Hyper PLA-CF @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper PLA-CF @K2-all.json	
+@@ -159,6 +159,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Hyper Stardust @K2-all.json b/resources/profiles/Creality/filament/Hyper Stardust @K2-all.json
+index 3ff2394a..b9cfa8e2 100644
+--- a/resources/profiles/Creality/filament/Hyper Stardust @K2-all.json	
++++ b/resources/profiles/Creality/filament/Hyper Stardust @K2-all.json	
+@@ -154,6 +154,7 @@
+ 	"pressure_advance": "0.04",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Soleyin Basic PETG @K2-all.json b/resources/profiles/Creality/filament/Soleyin Basic PETG @K2-all.json
+index c2446000..58d4f043 100644
+--- a/resources/profiles/Creality/filament/Soleyin Basic PETG @K2-all.json	
++++ b/resources/profiles/Creality/filament/Soleyin Basic PETG @K2-all.json	
+@@ -126,7 +126,10 @@
+ 	"default_filament_colour": "\"\"",
+ 	"compatible_printers": [
+ 		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle",
+ 		"Creality K2 0.6 nozzle",
+-		"Creality K2 0.8 nozzle"
++		"Creality K2 Moonraker 0.6 nozzle",
++		"Creality K2 0.8 nozzle",
++		"Creality K2 Moonraker 0.8 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/filament/Soleyin Ultra PLA @K2-all.json b/resources/profiles/Creality/filament/Soleyin Ultra PLA @K2-all.json
+index b8eb3d50..8573dd17 100644
+--- a/resources/profiles/Creality/filament/Soleyin Ultra PLA @K2-all.json	
++++ b/resources/profiles/Creality/filament/Soleyin Ultra PLA @K2-all.json	
+@@ -161,6 +161,7 @@
+ 	"pressure_advance": "0.06",
+ 	"support_material_interface_fan_speed": "-1",
+ 	"compatible_printers": [
+-		"Creality K2 0.4 nozzle"
++		"Creality K2 0.4 nozzle",
++		"Creality K2 Moonraker 0.4 nozzle"
+ 	]
+ }
+diff --git a/resources/profiles/Creality/machine/Creality K2 Moonraker 0.2 nozzle.json b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.2 nozzle.json
+new file mode 100644
+index 00000000..b07e9b63
+--- /dev/null
++++ b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.2 nozzle.json	
+@@ -0,0 +1,18 @@
++{
++	"type": "machine",
++	"name": "Creality K2 Moonraker 0.2 nozzle",
++	"inherits": "Creality K2 0.2 nozzle",
++	"from": "system",
++	"setting_id": "XWgcJ9Im86sSW8RH",
++	"instantiation": "true",
++	"printer_model": "Creality K2",
++	"printer_variant": "0.2",
++	"default_print_profile": "0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle",
++	"host_type": "octoprint",
++	"printer_agent": "",
++	"disable_m73": "1",
++	"purge_in_prime_tower": "0",
++	"enable_filament_ramming": "0",
++	"machine_start_gcode": "; Creality K2 via Moonraker. CFS changes are bare Tn lines handled by the printer.\n; multicolor_method = 0\n; MINX = {first_layer_print_min[0]}\n; MINY = {first_layer_print_min[1]}\n; MAXX = {first_layer_print_max[0]}\n; MAXY = {first_layer_print_max[1]}\nSTART_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_temperature_initial_layer_single]\n; START_PRINT uses the saved bed mesh. Add BED_MESH_CALIBRATE here for a fresh one.\n{if is_extruder_used[1] or is_extruder_used[2] or is_extruder_used[3] or is_extruder_used[4] or is_extruder_used[5] or is_extruder_used[6] or is_extruder_used[7] or is_extruder_used[8] or is_extruder_used[9] or is_extruder_used[10] or is_extruder_used[11] or is_extruder_used[12] or is_extruder_used[13] or is_extruder_used[14] or is_extruder_used[15]}; first filament loads at the first tool change, so the CFS sees one Tn per change\n{else}T[initial_no_support_extruder]\nM109 S[nozzle_temperature_initial_layer]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{endif}",
++	"change_filament_gcode": "{if print_sequence == \"by object\"}G1 Z{max_layer_z + 0.8} F900\n{endif}T[next_extruder]\n{if toolchange_count == 1}M109 S[new_filament_temp]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{else}G1 Z{z_after_toolchange} F600\n{endif}"
++}
+diff --git a/resources/profiles/Creality/machine/Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..fbe3c284
+--- /dev/null
++++ b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,18 @@
++{
++	"type": "machine",
++	"name": "Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "kvwrdh8SweGFCaQm",
++	"instantiation": "true",
++	"printer_model": "Creality K2",
++	"printer_variant": "0.4",
++	"default_print_profile": "0.20mm Standard @Creality K2 Moonraker 0.4 nozzle",
++	"host_type": "octoprint",
++	"printer_agent": "",
++	"disable_m73": "1",
++	"purge_in_prime_tower": "0",
++	"enable_filament_ramming": "0",
++	"machine_start_gcode": "; Creality K2 via Moonraker. CFS changes are bare Tn lines handled by the printer.\n; multicolor_method = 0\n; MINX = {first_layer_print_min[0]}\n; MINY = {first_layer_print_min[1]}\n; MAXX = {first_layer_print_max[0]}\n; MAXY = {first_layer_print_max[1]}\nSTART_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_temperature_initial_layer_single]\n; START_PRINT uses the saved bed mesh. Add BED_MESH_CALIBRATE here for a fresh one.\n{if is_extruder_used[1] or is_extruder_used[2] or is_extruder_used[3] or is_extruder_used[4] or is_extruder_used[5] or is_extruder_used[6] or is_extruder_used[7] or is_extruder_used[8] or is_extruder_used[9] or is_extruder_used[10] or is_extruder_used[11] or is_extruder_used[12] or is_extruder_used[13] or is_extruder_used[14] or is_extruder_used[15]}; first filament loads at the first tool change, so the CFS sees one Tn per change\n{else}T[initial_no_support_extruder]\nM109 S[nozzle_temperature_initial_layer]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{endif}",
++	"change_filament_gcode": "{if print_sequence == \"by object\"}G1 Z{max_layer_z + 0.8} F900\n{endif}T[next_extruder]\n{if toolchange_count == 1}M109 S[new_filament_temp]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{else}G1 Z{z_after_toolchange} F600\n{endif}"
++}
+diff --git a/resources/profiles/Creality/machine/Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..fe6a5681
+--- /dev/null
++++ b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,18 @@
++{
++	"type": "machine",
++	"name": "Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "KrnU7ZHpDfmOrTB5",
++	"instantiation": "true",
++	"printer_model": "Creality K2",
++	"printer_variant": "0.6",
++	"default_print_profile": "0.30mm Standard @Creality K2 Moonraker 0.6 nozzle",
++	"host_type": "octoprint",
++	"printer_agent": "",
++	"disable_m73": "1",
++	"purge_in_prime_tower": "0",
++	"enable_filament_ramming": "0",
++	"machine_start_gcode": "; Creality K2 via Moonraker. CFS changes are bare Tn lines handled by the printer.\n; multicolor_method = 0\n; MINX = {first_layer_print_min[0]}\n; MINY = {first_layer_print_min[1]}\n; MAXX = {first_layer_print_max[0]}\n; MAXY = {first_layer_print_max[1]}\nSTART_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_temperature_initial_layer_single]\n; START_PRINT uses the saved bed mesh. Add BED_MESH_CALIBRATE here for a fresh one.\n{if is_extruder_used[1] or is_extruder_used[2] or is_extruder_used[3] or is_extruder_used[4] or is_extruder_used[5] or is_extruder_used[6] or is_extruder_used[7] or is_extruder_used[8] or is_extruder_used[9] or is_extruder_used[10] or is_extruder_used[11] or is_extruder_used[12] or is_extruder_used[13] or is_extruder_used[14] or is_extruder_used[15]}; first filament loads at the first tool change, so the CFS sees one Tn per change\n{else}T[initial_no_support_extruder]\nM109 S[nozzle_temperature_initial_layer]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{endif}",
++	"change_filament_gcode": "{if print_sequence == \"by object\"}G1 Z{max_layer_z + 0.8} F900\n{endif}T[next_extruder]\n{if toolchange_count == 1}M109 S[new_filament_temp]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{else}G1 Z{z_after_toolchange} F600\n{endif}"
++}
+diff --git a/resources/profiles/Creality/machine/Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..641d94b6
+--- /dev/null
++++ b/resources/profiles/Creality/machine/Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,18 @@
++{
++	"type": "machine",
++	"name": "Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "0mxzVYUBGLPHpKk2",
++	"instantiation": "true",
++	"printer_model": "Creality K2",
++	"printer_variant": "0.8",
++	"default_print_profile": "0.40mm Standard @Creality K2 Moonraker 0.8 nozzle",
++	"host_type": "octoprint",
++	"printer_agent": "",
++	"disable_m73": "1",
++	"purge_in_prime_tower": "0",
++	"enable_filament_ramming": "0",
++	"machine_start_gcode": "; Creality K2 via Moonraker. CFS changes are bare Tn lines handled by the printer.\n; multicolor_method = 0\n; MINX = {first_layer_print_min[0]}\n; MINY = {first_layer_print_min[1]}\n; MAXX = {first_layer_print_max[0]}\n; MAXY = {first_layer_print_max[1]}\nSTART_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_temperature_initial_layer_single]\n; START_PRINT uses the saved bed mesh. Add BED_MESH_CALIBRATE here for a fresh one.\n{if is_extruder_used[1] or is_extruder_used[2] or is_extruder_used[3] or is_extruder_used[4] or is_extruder_used[5] or is_extruder_used[6] or is_extruder_used[7] or is_extruder_used[8] or is_extruder_used[9] or is_extruder_used[10] or is_extruder_used[11] or is_extruder_used[12] or is_extruder_used[13] or is_extruder_used[14] or is_extruder_used[15]}; first filament loads at the first tool change, so the CFS sees one Tn per change\n{else}T[initial_no_support_extruder]\nM109 S[nozzle_temperature_initial_layer]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{endif}",
++	"change_filament_gcode": "{if print_sequence == \"by object\"}G1 Z{max_layer_z + 0.8} F900\n{endif}T[next_extruder]\n{if toolchange_count == 1}M109 S[new_filament_temp]\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\n{else}G1 Z{z_after_toolchange} F600\n{endif}"
++}
+diff --git a/resources/profiles/Creality/process/0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..1a82e044
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.08mm HueForge @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.08mm HueForge @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "gZHtbY9k1JGvFyAN",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle.json b/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle.json
+new file mode 100644
+index 00000000..67168d96
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.08mm SuperDetail @Creality K2 Moonraker 0.2 nozzle",
++	"inherits": "0.08mm SuperDetail @Creality K2 0.2 nozzle",
++	"from": "system",
++	"setting_id": "eoIx27pPN44vMHEs",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.2 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..b9c9a054
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.08mm SuperDetail @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.08mm SuperDetail @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "gl1Nh39HRfpZ5GCS",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle.json b/resources/profiles/Creality/process/0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle.json
+new file mode 100644
+index 00000000..67302a53
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.10mm HighDetail @Creality K2 Moonraker 0.2 nozzle",
++	"inherits": "0.10mm HighDetail @Creality K2 0.2 nozzle",
++	"from": "system",
++	"setting_id": "8RNHA4DBcvwzPNOE",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.2 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.2 nozzle.json b/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.2 nozzle.json
+new file mode 100644
+index 00000000..d8ea1402
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.2 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.12mm Detail @Creality K2 Moonraker 0.2 nozzle",
++	"inherits": "0.12mm Detail @Creality K2 0.2 nozzle",
++	"from": "system",
++	"setting_id": "uuF0UwYhnAITXq3X",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.2 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..1f2de6d0
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.12mm Detail @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.12mm Detail @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.12mm Detail @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "VUHjgtWMmDVo3bpL",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle.json b/resources/profiles/Creality/process/0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle.json
+new file mode 100644
+index 00000000..5fc25762
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.14mm Optimal @Creality K2 Moonraker 0.2 nozzle",
++	"inherits": "0.14mm Optimal @Creality K2 0.2 nozzle",
++	"from": "system",
++	"setting_id": "rNehSIg3IEPXUzM6",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.2 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..ffbce89b
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.16mm Optimal @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.16mm Optimal @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "RurFheAxNjUSwpOm",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.18mm Detail @Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/process/0.18mm Detail @Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..eed15ee4
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.18mm Detail @Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.18mm Detail @Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "0.18mm Detail @Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "mYdVdfelsJMDyAED",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.6 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.20mm Standard @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.20mm Standard @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..19198625
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.20mm Standard @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.20mm Standard @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.20mm Standard @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "vDdChpjWC2u9JU9k",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.24mm Detail @Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/process/0.24mm Detail @Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..2fa7b402
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.24mm Detail @Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.24mm Detail @Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "0.24mm Detail @Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "UnPHfB1nuNpLRiVn",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.8 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.24mm Draft @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.24mm Draft @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..b3ee97e6
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.24mm Draft @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.24mm Draft @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.24mm Draft @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "2JBfsIj5ldskg3Ks",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/process/0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..6af9ab00
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.24mm Optimal @Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "0.24mm Optimal @Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "oIuRCKAQYrtbmHzJ",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.6 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle.json b/resources/profiles/Creality/process/0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle.json
+new file mode 100644
+index 00000000..315e6d99
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.28mm SuperDraft @Creality K2 Moonraker 0.4 nozzle",
++	"inherits": "0.28mm SuperDraft @Creality K2 0.4 nozzle",
++	"from": "system",
++	"setting_id": "cv3twT07oUgxmWdd",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.4 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.30mm Standard @Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/process/0.30mm Standard @Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..4be02816
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.30mm Standard @Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.30mm Standard @Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "0.30mm Standard @Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "KuJwlF57JxsXbqVM",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.6 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/process/0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..0a5f8699
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.32mm Optimal @Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "0.32mm Optimal @Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "KI32ciuNQbqgFwo7",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.8 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.36mm Draft @Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/process/0.36mm Draft @Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..b8295c33
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.36mm Draft @Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.36mm Draft @Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "0.36mm Draft @Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "FJbTVMbBIZcfPtl7",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.6 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.40mm Standard @Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/process/0.40mm Standard @Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..78e0efa0
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.40mm Standard @Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.40mm Standard @Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "0.40mm Standard @Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "sgJeEZz1vYzzxBSV",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.8 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle.json b/resources/profiles/Creality/process/0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle.json
+new file mode 100644
+index 00000000..97c48c17
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.42mm SuperDraft @Creality K2 Moonraker 0.6 nozzle",
++	"inherits": "0.42mm SuperDraft @Creality K2 0.6 nozzle",
++	"from": "system",
++	"setting_id": "GTeEneMoRqDq1nK9",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.6 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.48mm Draft @Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/process/0.48mm Draft @Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..f8c34b71
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.48mm Draft @Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.48mm Draft @Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "0.48mm Draft @Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "6YQfaUeuWMxeI2Rr",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.8 nozzle"
++	]
++}
+diff --git a/resources/profiles/Creality/process/0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle.json b/resources/profiles/Creality/process/0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle.json
+new file mode 100644
+index 00000000..7934bbba
+--- /dev/null
++++ b/resources/profiles/Creality/process/0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle.json	
+@@ -0,0 +1,12 @@
++{
++	"type": "process",
++	"name": "0.56mm SuperDraft @Creality K2 Moonraker 0.8 nozzle",
++	"inherits": "0.56mm SuperDraft @Creality K2 0.8 nozzle",
++	"from": "system",
++	"setting_id": "pQSWXSHKhFIacTtH",
++	"instantiation": "true",
++	"enable_prime_tower": "0",
++	"compatible_printers": [
++		"Creality K2 Moonraker 0.8 nozzle"
++	]
++}

@@ -1,0 +1,102 @@
+{
+    "version": 2,
+    "name": "Creality K2 (Moonraker)",
+    "inherits": "fdmprinter",
+    "metadata": {
+        "visible": true,
+        "author": "sworrl",
+        "manufacturer": "Creality3D",
+        "file_formats": "text/x-gcode",
+        "has_materials": true,
+        "preferred_material": "generic_pla",
+        "machine_extruder_trains": {
+            "0": "creality_k2_moonraker_extruder_0",
+            "1": "creality_k2_moonraker_extruder_1",
+            "2": "creality_k2_moonraker_extruder_2",
+            "3": "creality_k2_moonraker_extruder_3"
+        }
+    },
+    "overrides": {
+        "machine_name": {
+            "default_value": "Creality K2 (Moonraker)"
+        },
+        "machine_width": {
+            "default_value": 260
+        },
+        "machine_depth": {
+            "default_value": 260
+        },
+        "machine_height": {
+            "default_value": 260
+        },
+        "machine_center_is_zero": {
+            "default_value": false
+        },
+        "machine_heated_bed": {
+            "default_value": true
+        },
+        "machine_gcode_flavor": {
+            "default_value": "RepRap (Marlin/Sprinter)"
+        },
+        "machine_extruder_count": {
+            "default_value": 4
+        },
+        "machine_extruders_share_heater": {
+            "default_value": true
+        },
+        "machine_extruders_share_nozzle": {
+            "default_value": true
+        },
+        "material_bed_temp_prepend": {
+            "default_value": false
+        },
+        "material_print_temp_prepend": {
+            "default_value": false
+        },
+        "prime_tower_enable": {
+            "default_value": false
+        },
+        "prime_blob_enable": {
+            "default_value": false
+        },
+        "switch_extruder_retraction_amount": {
+            "value": 0
+        },
+        "retraction_amount": {
+            "default_value": 0.8
+        },
+        "retraction_speed": {
+            "default_value": 40
+        },
+        "machine_max_feedrate_x": {
+            "value": 800
+        },
+        "machine_max_feedrate_y": {
+            "value": 800
+        },
+        "machine_max_feedrate_z": {
+            "value": 5
+        },
+        "machine_max_feedrate_e": {
+            "value": 50
+        },
+        "machine_max_acceleration_x": {
+            "value": 20000
+        },
+        "machine_max_acceleration_y": {
+            "value": 20000
+        },
+        "machine_max_acceleration_z": {
+            "value": 100
+        },
+        "machine_max_acceleration_e": {
+            "value": 5000
+        },
+        "machine_start_gcode": {
+            "default_value": "; Creality K2 via Moonraker. CFS changes are bare Tn lines handled by the printer.\n; multicolor_method = 0\nSTART_PRINT EXTRUDER_TEMP={material_print_temperature_layer_0, initial_extruder_nr} BED_TEMP={material_bed_temperature_layer_0}\n; START_PRINT uses the saved bed mesh. Add BED_MESH_CALIBRATE here for a fresh one.\nT{initial_extruder_nr}\nM109 S{material_print_temperature_layer_0, initial_extruder_nr}\nM204 S2000\nG1 Z3 F600\nM83\nG1 Y150 F12000\nG1 X0 F12000\nG1 Z0.2 F600\nG1 X0 Y150 F6000\nG1 X0 Y0 E15 F6000\nG1 X150 Y0 E15 F6000\nG92 E0\nG1 Z1 F600\nM82\nG92 E0\n"
+        },
+        "machine_end_gcode": {
+            "default_value": "END_PRINT\n; filament_type = {material_type, 0};{material_type, 1};{material_type, 2};{material_type, 3}\n"
+        }
+    }
+}

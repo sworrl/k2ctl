@@ -1,0 +1,44 @@
+#!/bin/sh /etc/rc.common
+# openk2: starts the open userland (k2core, k2screen, k2cam) under procd with respawn.
+# Installed by `openk2 install` to /etc/init.d/openk2. Enabled by `openk2 switch`, disabled by
+# `openk2 revert`. Replaces the stock Monitor watchdog: procd restarts our daemons instead.
+START=99
+STOP=10
+USE_PROCD=1
+
+OPENK2_DIR=/mnt/UDISK/openk2
+OPENK2_BIN=$OPENK2_DIR/bin
+
+add_daemon() {
+    name=$1
+    shift
+    [ -x "$OPENK2_BIN/$name" ] || return 0
+    procd_open_instance "$name"
+    # shellcheck disable=SC2086
+    procd_set_param command "$OPENK2_BIN/$name" "$@"
+    procd_set_param respawn 3600 5 0
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
+
+start_service() {
+    # /mnt/UDISK mounts late at boot. Wait for it, like k2ctl does.
+    for i in $(seq 1 60); do [ -x "$OPENK2_BIN/openk2" ] && break; sleep 2; done
+    [ -x "$OPENK2_BIN/openk2" ] || { echo "openk2: $OPENK2_BIN/openk2 not found" >&2; return 1; }
+    mode=stock
+    [ -f "$OPENK2_DIR/state/mode" ] && read -r mode < "$OPENK2_DIR/state/mode"
+    [ "$mode" = open ] || return 0
+
+    # No-cloud routes and iptables, sweep of stray stock daemons, Wi-Fi, boot animation end.
+    "$OPENK2_BIN/openk2" boot
+
+    OPENK2_K2CORE_ARGS="" OPENK2_K2SCREEN_ARGS="" OPENK2_K2CAM_ARGS=""
+    [ -f "$OPENK2_DIR/etc/openk2.conf" ] && . "$OPENK2_DIR/etc/openk2.conf"
+    # shellcheck disable=SC2086
+    add_daemon k2core $OPENK2_K2CORE_ARGS
+    # shellcheck disable=SC2086
+    add_daemon k2screen $OPENK2_K2SCREEN_ARGS
+    # shellcheck disable=SC2086
+    add_daemon k2cam $OPENK2_K2CAM_ARGS
+}
