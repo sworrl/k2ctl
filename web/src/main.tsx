@@ -4,6 +4,9 @@ import App from './App'
 import CameraCard from './components/CameraCard'
 import '@fontsource-variable/space-grotesk'
 import './styles.css'
+import { fxTier } from './tier'
+
+document.documentElement.dataset.fx = fxTier()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

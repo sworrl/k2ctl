@@ -564,3 +564,25 @@ input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); box-shad
 .lib-h4 { margin: 16px 0 8px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); }
 .lib-note { color: var(--muted); font-size: 12px; margin: 12px 0 0; }
 @media (max-width: 720px) { .lib-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 9px; } .lib-detail { grid-template-columns: 1fr; } .lib-detail > img { max-width: 220px; } }
+
+/* flat model view (basic effects tier) */
+.model-flat-tools { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 6px; align-items: center; color: var(--dim); font-family: var(--mono); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.fx-pick { margin-left: auto; display: inline-flex; gap: 6px; align-items: center; }
+.fx-pick select { background: var(--panel); color: var(--muted); border: 1px solid var(--line); border-radius: 6px; font: inherit; padding: 2px 4px; }
+
+/* effects tiers (see tier.ts). lite drops the always-running decoration and the blur
+   filters, keeps the status motion (live dots, spinners, progress). basic drops all of it. */
+html[data-fx="lite"] .topbar, html[data-fx="lite"] .modal-bg,
+html[data-fx="basic"] .topbar, html[data-fx="basic"] .modal-bg { backdrop-filter: none; }
+html[data-fx="lite"] .shine, html[data-fx="lite"] .bar > i::after, html[data-fx="lite"] .ch-gauge .fill::after,
+html[data-fx="lite"] .card > h2::before, html[data-fx="lite"] .fan-row.on, html[data-fx="lite"] .btn.primary,
+html[data-fx="lite"] .ring-orbit, html[data-fx="lite"] .pill.printing { animation: none; }
+html[data-fx="lite"] .shine { color: var(--text); background: none; }
+html[data-fx="lite"] .grid > .card, html[data-fx="lite"] .grid > div > .card { animation-duration: .25s; }
+html[data-fx="basic"] *, html[data-fx="basic"] *::before, html[data-fx="basic"] *::after { animation: none !important; transition: none !important; }
+html[data-fx="basic"] .shine { color: var(--text); background: none; }
+html[data-fx="basic"] .ring-head, html[data-fx="basic"] .histo .hb.live { filter: none; box-shadow: none; }
+html[data-fx="lite"] .hero, html[data-fx="lite"] .toast,
+html[data-fx="basic"] .hero, html[data-fx="basic"] .toast { backdrop-filter: none; background: rgba(5, 7, 13, .94); }
+html[data-fx="lite"] .hero-aurora { filter: blur(24px); opacity: .35; }
+html[data-fx="basic"] .hero-aurora, html[data-fx="basic"] body::before, html[data-fx="lite"] body::before { display: none; }

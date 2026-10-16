@@ -8,7 +8,7 @@ import { reducedMotion } from '../motion'
 
 const COLORS = ['#ff4d6d', '#ffb000', '#3ddc84', '#2b8cff', '#b56cff', '#22d3ee']
 
-export default function Backdrop({ active = false }: { active?: boolean }) {
+export default function Backdrop({ active = false, lite = false }: { active?: boolean; lite?: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null)
   const activeRef = useRef(active)
   activeRef.current = active
@@ -29,9 +29,9 @@ export default function Backdrop({ active = false }: { active?: boolean }) {
     const frame = (t: number) => {
       if (!running) return
       raf = requestAnimationFrame(frame)
-      if (t - last < 32) return // 30 fps is plenty for drifting motes
+      if (t - last < (lite ? 50 : 32)) return // 30 fps is plenty for drifting motes (20 in lite)
       const dt = Math.min(0.05, (t - last) / 1000); last = t
-      const want = activeRef.current ? 140 : 70
+      const want = (activeRef.current ? 140 : 70) / (lite ? 3 : 1)
       while (ps.length < want) { const p = spawn(); p.y = Math.random() * h; p.life = Math.random() * p.max; ps.push(p) }
       if (ps.length > want) ps.length = want
       ctx.clearRect(0, 0, w, h)
@@ -44,12 +44,16 @@ export default function Backdrop({ active = false }: { active?: boolean }) {
         p.vx += (Math.random() - .5) * 2 * dpr * dt
         if (p.y < -20 * dpr || p.life > p.max) { ps[i] = spawn(); continue }
         const a = Math.sin(Math.PI * Math.min(1, p.life / p.max)) * 0.85
-        ctx.strokeStyle = p.c; ctx.globalAlpha = a * 0.35; ctx.lineWidth = p.r
-        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.25, p.y - p.vy * 0.25); ctx.stroke()
+        if (!lite) {
+          ctx.strokeStyle = p.c; ctx.globalAlpha = a * 0.35; ctx.lineWidth = p.r
+          ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.25, p.y - p.vy * 0.25); ctx.stroke()
+        }
         ctx.fillStyle = p.c; ctx.globalAlpha = a
         ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill()
-        ctx.globalAlpha = a * 0.25
-        ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 3.2, 0, Math.PI * 2); ctx.fill()
+        if (!lite) {
+          ctx.globalAlpha = a * 0.25
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.r * 3.2, 0, Math.PI * 2); ctx.fill()
+        }
       }
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'
     }
@@ -57,6 +61,6 @@ export default function Backdrop({ active = false }: { active?: boolean }) {
     resize(); addEventListener('resize', resize); document.addEventListener('visibilitychange', vis)
     raf = requestAnimationFrame(frame)
     return () => { running = false; cancelAnimationFrame(raf); removeEventListener('resize', resize); document.removeEventListener('visibilitychange', vis) }
-  }, [])
+  }, [lite])
   return <canvas ref={ref} className="backdrop" aria-hidden />
 }

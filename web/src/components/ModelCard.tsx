@@ -8,6 +8,8 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js'
 import { api, baseName, fmtHMS, type GFile, type MotionSample, type Status } from '../api'
 import type { ParseResult, WorkerMsg } from '../gcode.worker'
 import { reducedMotion } from '../motion'
+import { fxTier } from '../tier'
+import FlatView from './FlatView'
 
 // 3D preview of a gcode file on the printer: extrusion toolpaths as lines, drag to
 // rotate, wheel to zoom, right-drag to pan. Colored by slicer tool (the filament colors
@@ -148,6 +150,9 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
   const [mode, setMode] = useState<Mode>('tool')
   const [layer, setLayer] = useState(0)
   const [follow, setFollow] = useState(true)
+  const [noGL, setNoGL] = useState(false)
+  const fx = useMemo(fxTier, [])
+  const lite = fx === 'lite'
   const mount = useRef<HTMLDivElement>(null)
   const three = useRef<{ renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE.PerspectiveCamera; controls: OrbitControls; lines?: THREE.LineSegments; glow?: THREE.LineSegments; bbox?: number[]; nozzle: THREE.Group; trail: THREE.Line; track: Track; result?: ParseResult; layers?: Layers; liveLayer?: (l: number, seg: number) => void; frame: () => void; fit: () => void } | null>(null)
 
@@ -162,8 +167,18 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
   useEffect(() => {
     const el = mount.current
     if (!el) return
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' })
-    renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio))
+    // basic tier, or no WebGL at all (GPU blocklisted, hardware acceleration off, remote
+    // desktop): Three.js would throw here, so the card draws the flat 2D view instead.
+    let renderer: THREE.WebGLRenderer
+    const probe = document.createElement('canvas')
+    if (fx === 'basic' || !(probe.getContext('webgl2') || probe.getContext('webgl'))) { setNoGL(true); return }
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: !lite, alpha: false, powerPreference: lite ? 'low-power' : 'high-performance' })
+    } catch {
+      setNoGL(true)
+      return
+    }
+    renderer.setPixelRatio(lite ? 1 : Math.min(1.5, window.devicePixelRatio))
     renderer.setClearColor(0x03050a, 1)
     el.appendChild(renderer.domElement)
     const scene = new THREE.Scene()
@@ -190,20 +205,24 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
     const floor = new THREE.GridHelper(2400, 120, 0x0e7490, 0x0c1420)
     ;(floor.material as THREE.Material).transparent = true; (floor.material as THREE.Material).opacity = .35
     floor.rotation.x = Math.PI / 2; floor.position.set(BED / 2, BED / 2, -0.2)
-    scene.add(floor)
+    if (!lite) scene.add(floor)
     // laser scan plane that sweeps up through the model
     // sized to the model's footprint once one is loaded (see fit)
     const scan = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending }))
     scan.position.set(BED / 2, BED / 2, 0); scan.visible = false
     const scanEdge = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.PlaneGeometry(1, 1)), new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: .22 }))
     scan.add(scanEdge)
-    scene.add(scan)
+    if (!lite) scene.add(scan)
     // post: bloom
-    const composer = new EffectComposer(renderer)
-    composer.addPass(new RenderPass(scene, camera))
+    // (full tier only; lite renders the scene straight)
+    const composer = lite ? null : new EffectComposer(renderer)
     const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.55, 0.6, 0.72)
-    composer.addPass(bloom)
-    composer.addPass(new OutputPass())
+    if (composer) {
+      composer.addPass(new RenderPass(scene, camera))
+      composer.addPass(bloom)
+      composer.addPass(new OutputPass())
+    }
+    const draw = () => { if (composer) composer.render(); else renderer.render(scene, camera) }
     // nozzle marker: a bright dot with a pulsing halo and a drop line to the bed
     const nozzle = new THREE.Group()
     const core = new THREE.Mesh(new THREE.SphereGeometry(1.4, 12, 12), new THREE.MeshBasicMaterial({ color: 0xffffff }))
@@ -225,7 +244,7 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
     let raf = 0, dirty = true, idleSince = performance.now(), t0 = performance.now()
     let intro = { from: new THREE.Vector3(), to: new THREE.Vector3(), start: 0, dur: 1600, on: false }
     const frame = () => { dirty = true }
-    const motion = !reducedMotion()
+    const motion = !reducedMotion() && !lite
     controls.addEventListener('start', () => { idleSince = Infinity })
     controls.addEventListener('end', () => { idleSince = performance.now() })
     // Off screen nothing renders; decorative motion (halo pulse, scan plane, auto-orbit)
@@ -320,7 +339,8 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
         moved = true
       } else scan.visible = false
       if (now - scrolledAt < 250) return
-      if (dirty || (moved && (idleSince === Infinity || now - lastRender > 33))) { composer.render(); dirty = false; lastRender = now }
+      if (lite && now - lastRender < 100) return // lite: at most 10 redraws a second
+      if (dirty || (moved && (idleSince === Infinity || now - lastRender > 33))) { draw(); dirty = false; lastRender = now }
     }
     const fit = () => {
       const t = three.current
@@ -340,14 +360,14 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
     const ro = new ResizeObserver(() => {
       const w = el.clientWidth, h = el.clientHeight
       if (!w || !h) return
-      renderer.setSize(w, h, false); composer.setSize(w, h); bloom.resolution.set(w / 2, h / 2); camera.aspect = w / h; camera.updateProjectionMatrix(); frame()
+      renderer.setSize(w, h, false); composer?.setSize(w, h); bloom.resolution.set(w / 2, h / 2); camera.aspect = w / h; camera.updateProjectionMatrix(); frame()
     })
     ro.observe(el)
     controls.addEventListener('change', frame)
     three.current = { renderer, scene, camera, controls, nozzle, trail, track, frame, fit }
     fit(); loop()
     return () => {
-      cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); removeEventListener('scroll', onScroll); controls.dispose(); composer.dispose(); renderer.dispose()
+      cancelAnimationFrame(raf); ro.disconnect(); io.disconnect(); removeEventListener('scroll', onScroll); controls.dispose(); composer?.dispose(); bloom.dispose(); renderer.dispose()
       el.removeChild(renderer.domElement); three.current = null
     }
   }, [])
@@ -385,7 +405,8 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
       const glowOpacity = Math.max(0.03, Math.min(0.25, 0.25 * (150000 / n)))
       const glow = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: glowOpacity, blending: THREE.AdditiveBlending, depthWrite: false }))
       glow.renderOrder = -1
-      t.scene.add(glow, lines); t.lines = lines; t.glow = glow; t.bbox = result.bbox
+      if (lite) { glow.material.dispose(); t.scene.add(lines) } else { t.scene.add(glow, lines); t.glow = glow }
+      t.lines = lines; t.bbox = result.bbox
     }
     t.result = result ?? undefined
     t.layers = result ? layerTables(result) : undefined
@@ -397,9 +418,12 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
   useEffect(() => {
     if (!result || !printingThis || !follow) return
     if (three.current?.track.onPath) return
-    const l = Math.max(0, Math.min(result.layers - 1, status.job.layer - 1))
-    setLayer(l)
-  }, [status.job.layer, printingThis, follow, result])
+    // The device socket's layer goes to 0 when it disagrees with the file position (see
+    // checkProgress in the backend); then take the layer at the job's progress through the file.
+    let l = status.job.layer - 1
+    if (l < 0 && status.job.progress > 0) l = result.layer[Math.min(result.layer.length - 1, Math.floor(result.layer.length * status.job.progress / 100))] ?? 0
+    setLayer(Math.max(0, Math.min(result.layers - 1, l)))
+  }, [status.job.layer, status.job.progress, printingThis, follow, result])
 
   useEffect(() => {
     const t = three.current
@@ -490,6 +514,7 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
       </h2>
       <div className="model-body">
         <div className="model-view" ref={mount}>
+          {noGL && <FlatView result={result} layer={layer} mode={mode} colorsFor={colorsFor} />}
           {(progress || error) && <div className="model-msg">{error ? `Could not load: ${error}` : `Reading gcode ${progress}`}</div>}
           {!path && <div className="model-msg">No gcode files on the printer yet.</div>}
           {h?.thumbnail && <img className="model-thumb" src={h.thumbnail} alt="" title="slicer preview" />}
@@ -514,7 +539,7 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
               <div className="model-legend">{legend.map(l => <span key={l.name}><i style={{ background: l.color }} />{l.name}</span>)}</div>
             </>
           )}
-          <div className="model-hint">Drag to rotate, wheel to zoom, right-drag to pan. Bed is {BED} x {BED} x {BED_Z} mm.</div>
+          <div className="model-hint">{noGL ? 'Flat view: pick iso or top. 3D needs WebGL (hardware acceleration on).' : 'Drag to rotate, wheel to zoom, right-drag to pan.'} Bed is {BED} x {BED} x {BED_Z} mm.</div>
         </div>
       </div>
     </div>

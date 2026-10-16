@@ -8,13 +8,16 @@ import ControlsCard from './components/ControlsCard'
 import FansCard from './components/FansCard'
 import SensorsCard from './components/SensorsCard'
 import ModelCard from './components/ModelCard'
+import Guard from './components/Guard'
 import ChamberCard from './components/ChamberCard'
 import LibraryCard from './components/LibraryCard'
 import Backdrop from './components/Backdrop'
+import { fxInfo, setFx, type Fx } from './tier'
 import SlotDialog from './components/SlotDialog'
 import { Spotlight, Toasts, Confetti, CardTilt } from './components/Fx'
 
 export default function App() {
+  const fx = fxInfo()
   const { status, live, error } = useStatus()
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [editing, setEditing] = useState<{ box: Box; slot: Slot } | null>(null)
@@ -27,9 +30,8 @@ export default function App() {
 
   return (
     <div className={`shell ${jobState}`}>
-      <Backdrop active={jobState === 'printing'} />
-      <Spotlight />
-      <CardTilt />
+      {fx.tier !== 'basic' && <Backdrop active={jobState === 'printing'} lite={fx.tier === 'lite'} />}
+      {fx.tier === 'full' && <><Spotlight /><CardTilt /></>}
       <Confetti fire={jobState === 'complete'} />
       <Toasts state={jobState} file={status?.job.file || ''} />
       <header className={`hero ${jobState}`}>
@@ -57,27 +59,33 @@ export default function App() {
 
       {status ? (
         <div className="grid">
-          <CameraCard className="span-8" />
+          <Guard name="Camera" className="span-8"><CameraCard className="span-8" /></Guard>
           <div className="span-4" style={{ display: 'grid', gap: 14, alignContent: 'start' }}>
-            <JobCard status={status} />
-            <TempsCard status={status} />
-            <ControlsCard status={status} />
+            <Guard name="Job"><JobCard status={status} /></Guard>
+            <Guard name="Temperatures"><TempsCard status={status} /></Guard>
+            <Guard name="Controls"><ControlsCard status={status} /></Guard>
           </div>
-          <ModelCard status={status} className="span-12" />
-          <ChamberCard status={status} className="span-6" />
-          <FansCard status={status} className="span-6" />
-          <CfsCard status={status} className="span-12" onPick={(box, slot) => setEditing({ box, slot })} />
-          <LibraryCard jobState={jobState} className="span-12" />
+          <Guard name="Model" className="span-12"><ModelCard status={status} className="span-12" /></Guard>
+          <Guard name="Chamber" className="span-6"><ChamberCard status={status} className="span-6" /></Guard>
+          <Guard name="Fans" className="span-6"><FansCard status={status} className="span-6" /></Guard>
+          <Guard name="CFS" className="span-12"><CfsCard status={status} className="span-12" onPick={(box, slot) => setEditing({ box, slot })} /></Guard>
+          <Guard name="Library" className="span-12"><LibraryCard jobState={jobState} className="span-12" /></Guard>
           {(status.errors ?? []).length > 0 && (
             <div className="card span-12"><h2>Device errors</h2><div className="errors">{(status.errors ?? []).map((e, i) => <div key={i}>{e}</div>)}</div></div>
           )}
-          <SensorsCard status={status} className="span-12" />
+          <Guard name="Sensors" className="span-12"><SensorsCard status={status} className="span-12" /></Guard>
         </div>
       ) : (
-        <div className="grid"><CameraCard className="span-12" /></div>
+        <div className="grid"><Guard name="Camera" className="span-12"><CameraCard className="span-12" /></Guard></div>
       )}
 
-      <div className="foot"><a href="https://falcontechnix.com" target="_blank" rel="noreferrer"><img src="/ft-logo.webp" alt="Falcon Technix" /></a><span>k2ctl</span><span>a Falcon Technix tool</span></div>
+      <div className="foot"><a href="https://falcontechnix.com" target="_blank" rel="noreferrer"><img src="/ft-logo.webp" alt="Falcon Technix" /></a><span>k2ctl</span><span>a Falcon Technix tool</span>
+        <label className="fx-pick" title={`auto picks ${fx.auto}: ${fx.reason}`}>effects
+          <select value={fx.forced ? fx.tier : 'auto'} onChange={e => setFx(e.target.value as Fx | 'auto')}>
+            <option value="auto">auto ({fx.auto})</option><option value="full">full</option><option value="lite">lite</option><option value="basic">basic</option>
+          </select>
+        </label>
+      </div>
 
       {editing && status && (
         <SlotDialog box={editing.box} slot={editing.slot} profiles={profiles} printing={jobState === 'printing'}
