@@ -1,0 +1,233 @@
+# Open questions and evidence gaps
+
+Facts the implementation side needs that the spec side hasn't confirmed yet. Builders ask here and
+the answer is written back into the spec, never looked up in the binaries.
+
+## Needs the owner
+
+1. The overlay holds a 1.1.6.7-era `web-server` left over from our wrapper attempt, hiding the
+   1.1.7.0 binary. Remove it so the current one runs? (system-boot.md)
+2. Test whether `adb connect 192.168.13.215:5037` gives a shell without a key? (system-boot.md)
+3. Keep the ~300 MB of old update images in `/mnt/UDISK/creality/upgrade/` as a rollback source?
+4. Several flows can only be seen during a live print (print start from the screen, CFS tool
+   changes, the AI checks). A short test print while the spec side watches.
+
+## Evidence gaps
+
+See each spec's "Open questions" section.
+
+## From the system scripts (`os/system/`, 2026-10-16)
+
+Safe defaults were picked for each. Answers go back into the specs.
+
+1. Does `/etc/nsswitch.conf` exist on the K2, and is `libnss_files` present? With glibc and no
+   nsswitch.conf, hosts lookups go to DNS first and `/etc/hosts` is never read. openk2 writes
+   `hosts: files dns` (and removes it on revert). Check: `ls -l /etc/nsswitch.conf /lib/libnss_files*`.
+2. Is `iptables` (and the REJECT target) on the image? openk2 uses it only if present.
+   Check: `command -v iptables; iptables -L -n`.
+3. Does the image's `ip` accept `ip route add unreachable <addr>/32`? Check on the printer.
+4. When wifi-server is killed, do `wpa_supplicant` and `udhcpc` keep running? Does wifi-server do
+   anything else at boot besides starting them (regdomain, rfkill, ...)? openk2 starts
+   `wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/wifi/wpa_supplicant/wpa_supplicant.conf` and
+   `udhcpc -b -i wlan0` only when they're not running.
+5. How long after a camera plug event can `auto_uvc.sh` start `cam_app` (does it sleep, retry, or
+   wait for the node)? openk2's hotplug override stops cam_app and webrtc_local for 30 s after each
+   add event, and `openk2 boot` stops them at every start. A start later than that would hold
+   `/dev/video0` until the next event.
+6. Is procd set to respawn any instance of `/etc/init.d/app` (Monitor in particular)? openk2 stops
+   `app` through procd first, so it works either way, but the spec says only "procd does not
+   respawn master-server".
+7. Does anything other than master-server or app start `log_main` at boot (`report.sh start`)?
+8. Does `/usr/bin/report.sh stop` exist as an action? openk2 calls it and then kills by path anyway.
+
+### k2core (os/core), 2026-10-16
+
+Asked by the k2core builder. k2core's current choice is in brackets.
+
+1. Do Moonraker agent connections get `notify_status_update` and `notify_gcode_response`? Fault
+   events depend on gcode responses. [k2core subscribes and also re-queries every 5 s; faults need
+   the notifications.] Check: run k2core and grep its log for a `keyNNN` fault during a test error.
+2. Result shapes of the Klipper endpoints `pause_resume/cancel_continue_print` and
+   `platform_board_state_get`, and what `extruder` and `five_way` mean in the
+   `filament_conflict_check` answer. [Any true flag stops the start. Platform check is warn-only.]
+3. Type and values of `print_stats.power_loss` with and without a pending resume. [Any truthy value
+   means pending. Resume is refused until this and item 16 are confirmed.]
+4. Does `CXSAVE_CONFIG` restart Klipper the way `SAVE_CONFIG` does? [Only used by the stock-mode
+   `bed_mesh` step, off by default.]
+5. Does Creality's Klipper fork accept `[gcode_macro SDCARD_PRINT_FILE]` with
+   `rename_existing`, and `action_call_remote_method` to an agent? Does Moonraker's
+   `printer.print.start` still report success? [Hook is opt-in, `os/core/klipper/k2core_hook.cfg`.]
+6. Device-socket `set` payload shapes for `lightSw`, `fan`, `fanCase`, `fanAuxiliary`,
+   `nozzleTempControl`, `bedTempControl`, `boxTempControl`, `pause`, `stop` (network-cloud.md
+   points to printer-api.md, which builders may not read). Please copy them into network-cloud.md.
+   Also which gcode drives the case and auxiliary fans. [Plain numbers only; objects are refused.
+   `fan` = `M106 S255/S0`, `modelFanPct` = `M106 S<pct*255/100>`. Case and auxiliary fans refused.]
+7. Device-socket `state` numbers: network-cloud.md saw 5 after a finished job, master-server
+   uses 3 complete and 5 cancelled. [k2core sends 0 idle, 1 printing, 2 paused, 3 complete,
+   5 cancelled.]
+8. Reply shape of device-socket `get boxsInfo` (in printer-api.md only). [Not answered.]
+9. In the stock `wpa_supplicant.conf`: `ctrl_interface` path and `update_config=1` (needed for
+   `wpa_cli save_config`). [k2core uses wpa_cli's default socket dir unless `wifi.ctrl_dir` is set.]
+10. The stock CFS load and unload sequence (`LOAD_MATERIAL*` macros or box commands, and their
+    parameters, temperatures and order). [k2core_cfs_action load/unload return 501.]
+11. `BOX_INFO_REFRESH ADDR= NUM=`: is NUM the slot bit mask (test plan uses 15)? [Mask A=1 B=2
+    C=4 D=8.]
+12. Is the type name in `box.same_material` present for every loaded slot, including non-RFID
+    spools set by hand? [The material check warns, does not block, when the name is missing.]
+13. With a job started from Moonraker, does a `PAUSE` sent while `START_PRINT` runs wait for
+    `START_PRINT` to finish, and does Creality's `PAUSE` park safely then? [Observer mode pauses
+    on blocking problems by default.]
+14. On this Klipper fork, does `TURN_OFF_HEATERS` also zero `heater_generic chamber_heater`, and
+    does it disturb the box? [k2core uses it for every heaters-off.]
+15. Is the chamber light `output_pin LED` in `objects/list`? [devsock `lightSw` reads
+    `output_pin LED.value`.]
+16. Does a power-loss resume need anything besides `SDCARD_PRINT_FILE FILENAME=... ISCONTINUEPRINT=True`
+    (box restore, temperatures, Z)? [Resume off.]
+17. Does Creality's `RESUME` reheat the nozzle and bed to the pre-pause targets? k2core turns
+    heaters off after 60 min paused; without a reheat, resume would extrude cold. [Default 60 min,
+    fault 9004 says to reheat first.]
+
+## From the screen builder (k2screen, 2026-10-16)
+
+1. **Panel rotation direction.** core-ui.md section 5 says the 480x800 portrait panel is "used
+   rotated" but not which way. k2screen defaults to 90 (UI top edge on the panel's right edge)
+   with 0/90/180/270 in its settings. Which one matches the stock screen? Also: does
+   `/dev/input/event0` report coordinates in panel pixels or in its own range, and is either
+   axis mirrored?
+2. **Framebuffer format.** Is fb0 32 bpp with red at bit 16 (BGRA in memory), and is it
+   double-buffered (yoffset panning)? k2screen reads it from FBIOGET_VSCREENINFO and handles
+   16 bpp and RGBA too, so this only confirms the default.
+3. **Shell helpers.** Are `screen.sh` and `brightness.sh` on the PATH of a procd service (they are
+   called as `screen.sh on|off` and `brightness.sh <0..100>`), and does `screen.sh off` keep
+   touch events flowing so a tap can wake the panel?
+4. **k2core client calls.** Answered by os/core/API.md (`server.extensions.request`, `k2core:state`
+   and `k2core:fault` events); k2screen follows it. Still open there: `k2core_cfs_action` load and
+   unload are 501, so the screen has no load/unload buttons yet.
+5. **Plain G28 on the K2.** The stock prep sequence (core-ui.md 9.3) homes X/Y, then runs `ZDOWN`
+   and `SAFE_MOVE_Z` before `G28 Z`. Is a plain `G28` (what k2screen's Home button and Fluidd send)
+   safe on this printer, or must the Z reference go through those macros (relates to Q11)?
+
+## From the camera builder (k2cam, 2026-10-16)
+
+Safest behavior picked for now is in brackets.
+
+1. Does the stock Klipper config (or a closed module) already define `M5001`? If it does, a
+   `[gcode_macro M5001]` stops Klipper from starting. [`os/media/klipper/k2cam-m5001.cfg` is
+   separate and says to check first; k2cam also takes a frame per layer from
+   `print_stats.info.current_layer` without any macro.]
+2. Is there an `ffmpeg` on the printer, and does `ffmpeg -decoders` list `h264` and
+   `ffmpeg -encoders` list `mjpeg`? [k2cam serves `/snapshot.jpg` only if so, `/snapshot.h264`
+   always.]
+3. Moonraker version on the K2, and does it accept a local agent connection without an API key
+   (trusted clients)? The agent API and `connection.register_remote_method` need a recent
+   Moonraker. [k2cam retries every few seconds and keeps serving video either way; set
+   `moonraker_api_key` if needed.]
+4. Moonraker's data folder on the K2 (network-cloud.md mentions `/mnt/UDISK/printer_data/database/`).
+   Would the owner like timelapses inside a Moonraker root so Fluidd lists them? [Default is the
+   stock `/mnt/UDISK/timelapse`; k2cam lists and serves the files itself.]
+5. Camera-ai.md 11.4: `v4l2-ctl --list-formats-ext` on `/dev/video0`. [k2cam reports every format
+   the node lists in `/status` under `camera.device.formats`.]
+6. If `device_manager` stays running, should k2cam write `/var/run/main_timelapse.pid` so it marks
+   the camera online (network-cloud.md, refresh_device_status)? [Off; config `pid_file` does it.]
+7. For `system/`: after `switch`, `auto_uvc.sh` must not start `cam_app` on camera hotplug, or it
+   holds the node. Is the `main-video0` link made by `60-v4l` itself or by `auto_uvc.sh`? [k2cam
+   falls back to `/dev/video0`.]
+9. (answered: M1, yes) Does the stock Klipper config or a Creality module define `M5001` (camera-ai.md says it asks for
+   a timelapse frame)? `openk2 klipper-check` answers this on the printer; the spec should record it.
+
+## From the slicer builder (`os/slicer/`, 2026-10-16)
+
+1. Is `[octoprint_compat]` enabled in the stock `/usr/share/moonraker/moonraker.conf`? OrcaSlicer's
+   Octo/Klipper host and PrusaSlicer's OctoPrint host need it (`GET /api/version`). [README tells
+   users to switch to the native Moonraker host type if Test returns 404.]
+2. What does the box do with `Tn` when that slot is already loaded: no-op, or a full
+   cut/unload/load/flush? Orca, Prusa and Creality Print all emit the first tool twice on
+   multi-colour jobs with a plain profile. [Our Orca and Prusa profiles avoid it; the checker warns.]
+3. Does this Klipper's `M106` honour `P2`/`P3` (aux and exhaust fans), or does `M106 P2 S0` set the
+   part fan? The stock Orca K2 profile emits `P2`.
+4. Is `M73` unknown here too (no `display_status`, same as `M117`)? [Profiles set `disable_m73`.]
+5. Which metadata parser `metadata.py` picks for a Cura file, and whether it reads `filament_type`
+   or `;MINX:` from it.
+6. Does the stock screen accept, warn on, or refuse a file without a Creality Print header when the
+   job is started from its own file list?
+
+## Answers (spec side, 2026-10-16, idle printer, read-only)
+
+Tags as in README.md. "Needs a print" items stay open below.
+
+**System (os/system)**
+- S1 [O]: `/etc/nsswitch.conf` does not exist. `/lib/libnss_files-2.29.so` (+ `.so.2` link) does. glibc 2.29 (`/lib/ld-2.29.so`). Writing `hosts: files dns` is right.
+- S2 [O]: no `iptables`, `ip6tables`, `nft`, `fw3` or `fw4` on the image. No firewall at all. Use routes and hosts entries.
+- S3 [O]: `ip` is iproute2 5.11.0. `ip route add unreachable <addr>/32` works (tested on 192.0.2.77, removed right after).
+- S4 [O]: `wpa_supplicant` and `udhcpc` both have procd (pid 1) as parent, so they are daemonized, not children of wifi-server. Whether wifi-server does more at boot is not observed (needs a stop test).
+- S5 [F]: `auto_uvc.sh` starts `cam_app` right away on an add event, then polls up to 15 times 0.4 s (about 6 s) for it, then sleeps 1 s. So within about 8 s of the event. 30 s covers it.
+- S6 [O]: procd's `app` service has 8 instances: master-server, audio-server, wifi-server, app-server, display-server, upgrade-server, web-server, Monitor. No respawn parameter shown.
+- S7 [F]: only `/usr/bin/report.sh` references `log_main` among init scripts and `/usr/bin/*.sh`.
+- S8 [F]: `report.sh` has a `stop` action (start-stop-daemon with a pidfile).
+- wpa_supplicant.conf [F]: `ctrl_interface=/etc/wifi/wpa_supplicant/sockets`, `update_config=1`. `wpa_cli` is NOT on the image (k2core must talk to the control socket itself or use ubus).
+
+**k2core**
+- C3 [O]: `print_stats.power_loss` is an integer, `0` when nothing is pending. The pending value is not observed yet (needs a power cut mid-print).
+- C4 [O]: `CXSAVE_CONFIG` exists, help text "Overwrite config file by cx". Whether it restarts Klipper: unknown. Never call it.
+- C5 [O]: `SDCARD_PRINT_FILE` is defined (stock Klipper help text). `[gcode_macro SDCARD_PRINT_FILE]` with `rename_existing` is standard Klipper and should load, untested on this fork. Moonraker has the `extensions` component (agent API) and `octoprint_compat`.
+- C6 [O]: device socket set payloads and fan mapping are now in network-cloud.md, appendix A.
+- C10 [O][F]: load macros exist. `LOAD_MATERIAL` (no parameters) runs a heating step, a flush step and an end step. `BOX_LOAD_MATERIAL` (no parameters) runs heating, cut, retract, extrude, flush, end. Each step is its own macro (`BOX_LOAD_MATERIAL_HEATING`, `..._CUT_MATERIAL`, `..._RETRUDE_MATERIAL`, `..._EXTRUDE_MATERIAL`, `..._MATERIAL_FLUSH`, `..._END`; `LOAD_MATERIAL_HEATING`, `..._MATERIAL_FLUSH`, `..._END`, plus `LOAD_MATERIAL_CLOSE_FAN2` / `..._RESTORE_FAN2`). Which slot they act on is set beforehand (not observed). Keep load/unload off until a supervised test.
+- C14 [O]: `TURN_OFF_HEATERS` is stock ("Turn off all heaters"). `idle_timeout` is 99999999 s with gcode `TURN_OFF_HEATERS` + `M84`, so Klipper's own idle shutoff is effectively disabled: k2core's idle heater-off is the only one.
+- C15 [O]: yes, `output_pin LED` is in `objects/list`.
+- C17 [F]: `RESUME` is a macro that calls `RESUME_BASE` (Klipper's stock resume, renamed) and then `RESUME_EXTERNAL_PROCESS`. `PAUSE` calls `PAUSE_BASE` then `PAUSE_EXTERNAL` (variable `extrude` = 2.0). Whether the external steps reheat: needs a pause test.
+
+**k2screen**
+- D1 [O 2026-10-16, owner looked at the panel]: CORRECTED. k2screen's default `rotation = 90`
+  is upright on the real panel; `rotation = 270` showed it upside down. An earlier answer here,
+  inferred from how framebuffer dumps looked on a computer, had it backwards: a raw `/dev/fb0` dump
+  needs numpy `rot90(k=1)` (90 degrees counter-clockwise) to show what the user sees. Touch works
+  with the 0..0 absinfo ranges (the owner's taps landed on the right tabs), so coordinates are panel
+  pixels.
+- D2 [O]: fb0 is 32 bpp, stride 1920, virtual size 480x1600, so it is double-buffered (pan 0,0 at idle). BGRA in memory per the 2026-09-10 captures.
+- D3 [O]: `screen.sh` and `brightness.sh` are in `/usr/bin` (on any service's PATH). Whether touch still wakes the panel after `screen.sh off`: not tested.
+- D5 [O]: there is a `homing_override` section and no `safe_z_home`, no `gcode_macro G28`. `G28` goes through Creality's homing override, and the stock `START_PRINT` itself calls plain `G28`. `SAFE_MOVE_Z` exists, `ZDOWN` does not. So a plain `G28` is the normal path. Still home only when idle.
+
+**k2cam**
+- M1, M9 [O]: **`M5001` IS already defined** (by a closed module, help "Capture images during printing to generate a time-lapse video."). Never install `k2cam-m5001.cfg` while the stock modules are loaded: a duplicate command stops Klipper from starting. Use the per-layer trigger.
+- M2 [O]: `/usr/bin/ffmpeg` exists, with decoders `h264` and `mjpeg` and encoder `mjpeg`. `/snapshot.jpg` can work on the printer.
+- M3 [O]: Moonraker has `extensions` (agents) and does not report a version number in `server/info`. Trusted-client settings not checked yet.
+- M5 [O]: `/dev/video0` offers `MJPG`, `YUYV` and `H264`, each at 640x360, 640x480, 800x600 and 1280x720. One format at a time on the node.
+- M7 [F]: the `main-video0` link is made by `/etc/hotplug.d/usb/60-v4l` itself, before it calls `auto_uvc.sh`.
+
+**Slicers**
+- P1 [O]: `octoprint_compat` is on (`GET /api/version` on 7125 returns 200).
+- P3 [O][F]: `M106` and `M107` are macros. `M106` reads `P`, `S` and `F` and sets different output pins per `P`, so `P2`/`P3` do reach other fans. Fan index map is in network-cloud.md appendix A.
+- P4 [O]: `M73` and `M117` are not defined. Keep `disable_m73`.
+
+**Still open (need a print or a physical test):** S4 (wifi-server extras), C1, C2, C3 pending value, C7, C8, C11, C12, C13, C16, C17 reheat, D1 rotation confirm, D3 wake, M4 and M6 (owner preference), P2, P5, P6, and the owner items 1 to 4 at the top.
+
+## Answers, round 2 (spec side, 2026-10-16 02:00)
+
+- Light, RETRACTED 2026-10-16 05:1x: the claim below was a measurement artifact. It came from
+  sampling the pin with a new curl + python process per sample, whose real spacing (0.3-0.5 s) was
+  much wider than assumed. Re-measured with timestamped polling from one process: k2core's fade
+  (1.0 at 0.30 s, 0.449 at 0.73 s, 0.007 at 1.24 s) and k2ctl's are both smooth on our stack.
+  Whether master-server interferes on the stock stack is NOT established. Original (wrong) text:
+- Light [O]: with the stock userland running, master-server overrides any change to `output_pin LED`:
+  a fade sent as many `SET_PIN PIN=LED` steps (from k2ctl over HTTP or k2core over the agent socket,
+  both measured, steps evenly spaced over 1 s per k2core's log) shows the pin at its final 0 or 1
+  within ~0.25 s. With the stock userland stopped (openk2 switched, 01:3x) the same k2ctl fade
+  measured smooth (0.844, 0.324, 0.134, 0.013, 0.001 over 1.2 s). So smooth fades only work once
+  master-server is gone. Not a k2core bug.
+- C10 resolved [F][O] 2026-10-16: unload is `BOX_QUIT_MATERIAL` (no params; steps HEATING, CUT_MATERIAL, RETRUDE_MATERIAL, END; checks `filament_switch_sensor filament_sensor.filament_detected`). Load has no slot parameter on the `BOX_LOAD_MATERIAL` wrapper; the slot goes as `TNN=<T1A..>` on `BOX_LOAD_MATERIAL_EXTRUDE_MATERIAL` and `BOX_LOAD_MATERIAL_MATERIAL_FLUSH`, the other steps (HEATING, CUT_MATERIAL, RETRUDE_MATERIAL, END) take none. External rack: `LOAD_MATERIAL`. Not yet run under our control.
+
+### k2core, round 3 (2026-10-16, first print on the open stack)
+
+18. The Klipper endpoint `pause_resume/cancel_continue_print`, called over `/tmp/klippy_uds` with
+    `{"id": N, "method": "pause_resume/cancel_continue_print", "params": {}}`, never answered
+    (2026-10-16 ~02:50, `print_stats.power_loss` = 0). Does it need parameters, answer only when a
+    resume is pending, or answer on a different id? master-server called it at every print start.
+    [k2core: 10 s timeout on all endpoint calls; the step is left out when `power_loss` is 0, and
+    is warn-only when the field is missing.]
+19. Light fades still jump with master-server stopped when sent over the agent websocket, while
+    k2ctl's HTTP path is smooth on the same printer. [k2core now sends fade steps over HTTP
+    `/printer/gcode/script` with 3 decimals; `light.readback` logs the pin after each step to show
+    where any jump happens.]
+    Update (k2core, 2026-10-16): question 19 is closed. The jumps were a sampling artifact; the
+    re-measured fade (deployed build, HTTP transport) was smooth. HTTP transport (default) and
+    readback stay.
