@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- k2eye daemon at login. Filled in by deploy/k2eye/install.sh. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.falcontechnix.k2eye</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@K2EYE@</string>
+    <string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>@PATH@</string>
+    <key>K2EYE_DIR</key><string>@CFG@</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>@HOME@/Library/Logs/k2eye.log</string>
+  <key>StandardErrorPath</key><string>@HOME@/Library/Logs/k2eye.log</string>
+</dict>
+</plist>

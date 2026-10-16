@@ -1,0 +1,15 @@
+# k2eye daemon as a systemd user service. Filled in by deploy/k2eye/install.sh.
+[Unit]
+Description=k2eye: K2 camera and vision-model print checks
+After=network-online.target
+
+[Service]
+ExecStart=@K2EYE@ serve
+Environment=PATH=@PATH@
+Environment=K2EYE_DIR=@CFG@
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
