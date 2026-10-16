@@ -68,8 +68,9 @@ static void build_statusbar(void)
     sb_pill = mk_pill(sb);
     sb_msg = mk_label(sb, F14, C_MUTED, "");
     lv_obj_set_flex_grow(sb_msg, 1);
-    lv_obj_add_flag(sb_msg, LV_OBJ_FLAG_CLICKABLE);       // tap a fault to see and acknowledge it
+    lv_obj_add_flag(sb_msg, LV_OBJ_FLAG_CLICKABLE);       // tap a fault to see and clear it
     lv_obj_add_event_cb(sb_msg, fault_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_ext_click_area(sb_msg, 14);                // the line is short, the finger is not
     lv_label_set_long_mode(sb_msg, LV_LABEL_LONG_DOT);
     if (layout_portrait()) lv_obj_add_flag(sb_title, LV_OBJ_FLAG_HIDDEN);
 
@@ -91,14 +92,15 @@ static void update_statusbar(const printer_t *p)
     dot_set(sb_moon, p->moon_up);
     dot_set(sb_k2, p->k2ctl_up);
     char msg[200] = "";
-    if (p->fault[0]) snprintf(msg, sizeof msg, LV_SYMBOL_WARNING " %s", p->fault);
+    const fault_t *f = k2core_fault_shown(p);
+    if (f) snprintf(msg, sizeof msg, LV_SYMBOL_WARNING " %s", f->message);
     else if (p->prep_running) snprintf(msg, sizeof msg, "Preparing: %s (%d/%d)", p->prep_stage, p->prep_done, p->prep_total);
     else if (p->moon_up && strcmp(p->klippy, "ready") && p->klippy_msg[0]) snprintf(msg, sizeof msg, "%s", p->klippy_msg);
     else if (p->pmessage[0]) snprintf(msg, sizeof msg, "%s", p->pmessage);
     char *nl = strchr(msg, '\n');
     if (nl) *nl = 0;
     lbl_set(sb_msg, msg);
-    lbl_color(sb_msg, p->fault[0] ? C_BAD : C_MUTED);
+    lbl_color(sb_msg, !f ? C_MUTED : f->error ? C_BAD : C_WARN);
     time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);

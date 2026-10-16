@@ -238,6 +238,7 @@ static void list_cb(void *ud, const cJSON *res, const char *err)
 
     lv_obj_clean(list);
     sel = -1;
+    int tw = layout("files.list").w - 22 - 12 - 84, lh16 = lv_font_get_line_height(F16);
     for (int i = 0; i < nfiles; i++) {
         entry_t *e = &files[i];
         lv_obj_t *r = lv_button_create(list);
@@ -262,15 +263,22 @@ static void list_cb(void *ud, const cJSON *res, const char *err)
         lv_obj_set_style_radius(frame, 7, 0);
         e->img = lv_image_create(frame);
         lv_obj_center(e->img);
-        lv_obj_t *nm = mk_label(r, F16, C_TEXT, base_name(e->path));
-        lv_obj_set_pos(nm, 74, 10);
-        label_clip(nm, layout("files.list").w - 22 - 12 - 84);
+        // name: at most two lines, the second ends in an ellipsis; the size line goes under
+        // the name's real height. Every row stays 70 px, so the list scrolls the same.
+        const char *name = base_name(e->path);
+        lv_obj_t *nm = mk_label(r, F16, C_TEXT, name);
+        lv_point_t ts;
+        lv_text_get_size(&ts, name, F16, 0, 0, tw, LV_TEXT_FLAG_NONE);
+        int two = ts.y > lh16;
+        lv_obj_set_size(nm, tw, two ? 2 * lh16 : lh16);
+        lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(nm, 74, two ? 5 : 10);
         fx_button(r);
         char sz[24];
         fmt_bytes(sz, sizeof sz, e->size);
         e->sub = mk_label(r, F14, C_MUTED, sz);
-        lv_obj_set_pos(e->sub, 74, 38);
-        label_clip(e->sub, layout("files.list").w - 22 - 12 - 84);
+        lv_obj_set_pos(e->sub, 74, two ? 5 + 2 * lh16 + 2 : 38);
+        label_clip(e->sub, tw);
         e->row = r;
         if (keep[0] && !strcmp(keep, e->path)) sel = i;
     }

@@ -13,6 +13,11 @@
 
 static uint32_t tick_cb(void) { return now_ms(); }
 
+// SIGCONT: we were stopped (for a --bench run on the same framebuffer), so the panel holds
+// someone else's pixels. The handler only sets a flag; app_step repaints.
+static volatile sig_atomic_t continued;
+static void on_cont(int sig) { (void)sig; continued = 1; }
+
 int app_init(const char *conf_path, const char *moon, const char *k2ctl, bool offline)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -33,7 +38,14 @@ int app_init(const char *conf_path, const char *moon, const char *k2ctl, bool of
     lv_tick_set_cb(tick_cb);
     if (hal_init()) { fprintf(stderr, "k2screen: display init failed\n"); return -1; }
     ui_init();
+    hal_redraw_all();                   // whatever was on the panel before us goes, both pages
     k2core_init();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_cont;
+    sa.sa_flags = SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGCONT, &sa, NULL);
     if (offline) return 0;              // bench: no network, state comes from the bench
     moon_start(g_set.moonraker);
     k2ctl_start(g_set.k2ctl);
@@ -44,6 +56,10 @@ int app_init(const char *conf_path, const char *moon, const char *k2ctl, bool of
 // timer is due, so an idle screen sleeps instead of polling.
 uint32_t app_step(void)
 {
+    if (continued) {
+        continued = 0;
+        hal_redraw_all();
+    }
     uiq_drain();
     uint32_t next = lv_timer_handler();
     return next;

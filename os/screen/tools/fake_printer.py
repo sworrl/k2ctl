@@ -22,10 +22,32 @@ ap.add_argument("--k2ctl", type=int, default=18085)
 ap.add_argument("--cam", type=int, default=18000, help="fake k2cam screen feed port")
 ap.add_argument("--no-k2core", action="store_true", help="answer as if k2core is not installed")
 ap.add_argument("--start", type=float, default=0.46, help="progress of the running print at start")
+ap.add_argument("--done", action="store_true",
+                help="the job has completed (100 %%) with two k2core faults from its end; k2core_print_start starts it again")
 args = ap.parse_args()
 ROOT = os.path.abspath(args.samples)
 JOB = "falcon_vase.gcode"
 T0 = time.time()
+# --done: when the finished job ended, and when a new one was started (0 = not yet)
+ENDED = T0 - 90
+RESTARTED = [0.0]
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+# k2core's active faults in --done mode: a false runout at the end of the finished print and
+# an RFID warning from earlier in it (codes from os/core/internal/faults/codes.json)
+FAULTS = [
+    {"id": "f-%d-1" % int(ENDED * 1000), "time": iso(ENDED - 20), "code": 9002, "key": "", "source": "k2core",
+     "severity": "error", "message": "Filament runout detected at the toolhead.", "raw_msg": "", "values": [],
+     "printing": True, "action": "k2core_paused", "acknowledged": False},
+    {"id": "f-%d-2" % int(ENDED * 1000), "time": iso(ENDED - 3600), "code": 2843, "key": "key843", "source": "box",
+     "severity": "warning", "message": "CFS: RFID read error.", "raw_msg": "", "values": [1, "B"],
+     "printing": True, "action": "none", "acknowledged": False},
+] if args.done else []
+CLIENTS = []          # (sock, lock) of every websocket, for k2core events
 
 # ---- the running job: byte offset -> toolhead position, from the gcode itself ----
 track_off, track_pos = [], []
@@ -45,7 +67,15 @@ for line in data.split(b"\n"):
     off += len(line) + 1
 
 
+def job_state():
+    return "complete" if args.done and not RESTARTED[0] else "printing"
+
+
 def progress():
+    if job_state() == "complete":
+        return 1.0
+    if RESTARTED[0]:
+        return min(0.999, 0.02 + (time.time() - RESTARTED[0]) * 0.004)
     # about 0.4 % of the file per second so the screenshots catch it mid-move
     return min(0.999, args.start + (time.time() - T0) * 0.004)
 
@@ -57,12 +87,15 @@ def job_status():
     lx, ly, lz = track_pos[i]
     layers = int(40 / 0.2)
     pd = 8040 * p
+    total = pd + 480
+    if RESTARTED[0]:
+        pd = total = time.time() - RESTARTED[0]       # a new job counts from its own start
     t = time.time()
     return {
         "webhooks": {"state": "ready", "state_message": "Printer is ready"},
-        "print_stats": {"filename": JOB, "state": "printing", "print_duration": pd, "total_duration": pd + 480,
+        "print_stats": {"filename": JOB, "state": job_state(), "print_duration": pd, "total_duration": total,
                         "filament_used": 4200 * p, "message": "", "info": {"current_layer": int(lz / 0.2), "total_layer": layers}},
-        "virtual_sdcard": {"progress": p, "file_position": fp, "file_size": SIZE, "is_active": True},
+        "virtual_sdcard": {"progress": p, "file_position": fp, "file_size": SIZE, "is_active": job_state() == "printing"},
         "display_status": {"progress": p, "message": None},
         "motion_report": {"live_position": [lx, ly, lz, 0], "live_velocity": 180.0},
         "toolhead": {"homed_axes": "xyz"},
@@ -174,6 +207,7 @@ class Moon(BaseHTTPRequestHandler):
         self.end_headers()
         sock, lock = self.connection, threading.Lock()
         alive = [True]
+        CLIENTS.append((sock, lock))
 
         def pusher():
             while alive[0]:
@@ -220,25 +254,49 @@ class Moon(BaseHTTPRequestHandler):
         except (ConnectionError, OSError):
             pass
         alive[0] = False
+        if (sock, lock) in CLIENTS: CLIENTS.remove((sock, lock))
         self.close_connection = True
+
+
+def k2core_event(event, data):
+    msg = json.dumps({"jsonrpc": "2.0", "method": "notify_agent_event", "params": [{"agent": "k2core", "event": event, "data": data}]})
+    for sock, lock in list(CLIENTS):
+        try:
+            ws_send(sock, lock, msg)
+        except OSError:
+            pass
 
 
 # ---- k2core (os/core/API.md shapes) ----
 def k2core(method, a):
     if method == "k2core_status":
         return {"version": "0.1.0", "klippy_state": "ready", "hook_installed": False,
-                "job": {"state": "printing", "filename": JOB, "owner": "k2core"},
+                "job": {"state": job_state(), "filename": JOB, "owner": "k2core"},
                 "prep": {"running": False, "filename": JOB, "mode": "macro", "stage": "done", "error": "",
-                         "steps": [{"name": "cfs_enable", "state": "done"}, {"name": "start", "state": "done"}]},
+                         "steps": [{"name": "cfs_enable", "state": "done"}, {"name": "start", "state": "done"}],
+                         "started": iso(RESTARTED[0] or ENDED - 8520)},
                 "cfs": {"present": True, "enable": 1, "auto_refill": 1, "map": {},
                         "units": [{"id": 1, "connected": True, "temp_c": 27, "humidity": 31,
                                    "slots": [{"slot": "A", "name": "T1A", "material_code": "001001", "material_type": "PLA",
                                               "color": "#22d3ee", "vendor": "Falcon", "remain": "72", "loaded": True}]}],
                         "rack": {"material_code": "001001", "color": "#1a1a1a", "vendor": "-1"}},
-                "chamber": {"temp_c": 38.4, "target_c": 0, "fan_target_c": 35}, "faults": [],
+                "chamber": {"temp_c": 38.4, "target_c": 0, "fan_target_c": 35}, "faults": [f for f in FAULTS if not f["acknowledged"]],
                 "power_loss": {"pending": False, "filename": "", "resume_supported": False}, "confirms": []}
     if method == "k2core_print_start":
+        if args.done and not RESTARTED[0]:
+            # the faults of the finished job stay active in k2core; the screen should stop showing them
+            RESTARTED[0] = time.time()
+            threading.Timer(0.3, lambda: k2core_event("state", {"reason": "print_state", "status": k2core("k2core_status", {})})).start()
         return {"started": True, "filename": a.get("filename"), "mode": "macro", "steps": ["start"], "problems": []}
+    if method == "k2core_fault_clear":
+        n = 0
+        for f in FAULTS:
+            if not f["acknowledged"] and (a.get("all") or f["id"] == a.get("id")):
+                f["acknowledged"] = True
+                n += 1
+        if n:
+            threading.Timer(0.2, lambda: k2core_event("state", {"reason": "fault_cleared", "status": k2core("k2core_status", {})})).start()
+        return {"cleared": n}
     if method == "k2core_cfs_action":
         return {"ok": True, "sent": []}
     return {"ok": True}

@@ -232,7 +232,7 @@ def build(name, outline, height, colors, bands, est, slicer="OrcaSlicer 2.2.0"):
 
 
 if __name__ == "__main__":
-    if os.path.exists(os.path.join(OUT, "creality_print_long_file_name_for_the_hinge_bracket_v3_PLA_0.2mm_2h.gcode")):
+    if os.path.exists(os.path.join(OUT, "case base round compact port_PLA_1h29m32s.gcode")):
         sys.exit(0)
     build("falcon_vase", outline_vase, 40, ["#22D3EE", "#FF7A3D"], [(70, 90), (150, 160)], "2h 14m 5s")
     build("gear_14t", outline_gear, 8, ["#B56CFF", "#FFFFFF"], [], "38m 12s")
@@ -241,3 +241,5 @@ if __name__ == "__main__":
     # so k2screen reads the header itself; the long name tests the one-line clipping
     build("creality_print_long_file_name_for_the_hinge_bracket_v3_PLA_0.2mm_2h", outline_gear, 12,
           ["#FFB000", "#FFFFFF"], [], "52m 30s", slicer="Creality Print V6.1.0")
+    # a long name with spaces: two lines in the file list, then an ellipsis
+    build("case base round compact port_PLA_1h29m32s", outline_bracket, 18, ["#FF4D6D", "#FFFFFF"], [], "1h 29m 32s")

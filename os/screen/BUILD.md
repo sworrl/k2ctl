@@ -16,6 +16,7 @@ make deps     # LVGL v9.2.2 and cJSON v1.7.18 into third_party/ (pinned tags)
 make          # build/arm/k2screen: static, stripped, arm-linux-musleabihf, -mcpu=cortex_a7
 make sim      # build/sim/k2screen-sim: desktop build, panel in memory, PNG output
 make shots    # sim + sample files + fake printer -> shots/*.png
+              # (tools/run_shots.py: the full walk, then --case done against fake_printer.py --done)
 make clean
 ```
 
@@ -41,7 +42,7 @@ build/sim/k2screen-sim --moonraker H:P --k2ctl H:P --camera H:P --shots DIR
 K2SCREEN_AREAS=1 ...                      # print every frame's dirty areas (finding redraws)
 ```
 
-Built 2026-10-16 on macOS (Intel) with zig 0.13.0: `build/arm/k2screen` is 927,776 bytes
+Built 2026-10-16 on macOS (Intel) with zig 0.13.0: `build/arm/k2screen` is 935,272 bytes
 (-O2), `ELF 32-bit LSB executable, ARM, EABI5, statically linked, stripped`. No compiler warnings
 in `src/`. The first version (-Os, no effects) was 808,712 bytes.
 

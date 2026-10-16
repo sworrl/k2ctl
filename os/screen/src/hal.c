@@ -186,7 +186,7 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px_map)
 
     bool dbl = g_panel.page[1] != NULL;
     uint8_t *page = g_panel.page[dbl ? back : 0];
-    if (dbl && (cur_full || prev_full)) {
+    if (cur_full || (dbl && prev_full)) {
         copy_list(page, NULL, 0, true);   // one full copy covers both frames' areas
     } else {
         copy_list(page, cur, ncur, false);
@@ -324,7 +324,18 @@ void hal_set_rotation(int deg)
     apply_rotation(deg);
     lv_display_set_resolution(disp, lw, lh);
     set_buffers();
+    hal_redraw_all();
+}
+
+// Someone else drew on the panel (a --bench run while this one was stopped): render the
+// whole frame again and copy all of it into both pages, the shown one and the hidden one.
+void hal_redraw_all(void)
+{
+    if (!disp) return;
+    cur_full = prev_full = true;
     lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_obj_invalidate(lv_layer_sys());
 }
 
 void hal_brightness(int pct)

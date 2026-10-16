@@ -44,3 +44,14 @@
 - k2screen on the printer, bench round 3 (full effects): every phase 50-58 fps average, worst
   second 37.5 (everything-at-once, governor shed 1), 16-44 % of one core, zero stalls over 100 ms.
   Klipper ~14 % during the bench. Printer left switched to openk2.
+
+## Screen fixes checked on the printer, 2026-10-16 07:58 MDT
+
+- k2screen 935,272 bytes deployed (binary swap, procd respawn). Progress ring full at 100 % on the
+  completed job. The fault banner showed the stale 9002 (false end-of-print runout) and 9003 (first
+  prep timeout); both cleared with `k2core_fault_clear` by id, banner gone.
+- The "stale job card" and clipped temperature labels seen earlier were bench leftovers in a
+  dirty-area-only screen after SIGCONT, not live-data bugs; k2screen now repaints fully on SIGCONT.
+- Spec-side note for anyone grabbing the screen: `/dev/fb0` is double-buffered (virtual 480x1600).
+  Read the page at `/sys/class/graphics/fb0/pan`'s y offset; the other page is the hidden one, up to
+  two frames old.

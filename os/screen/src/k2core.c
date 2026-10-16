@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static void call(const char *method, cJSON *args, moon_cb cb, void *ud)
 {
@@ -74,6 +75,37 @@ static void apply_cfs(printer_t *p, const cJSON *cfs)
     copy_str(p->cfs_source, sizeof p->cfs_source, "k2core");
 }
 
+// ISO 8601 ("2026-10-15T21:00:00Z", fractions and +hh:mm allowed) -> Unix seconds, 0 if not
+static int64_t parse_time(const char *s)
+{
+    struct tm tm = { 0 };
+    double sec = 0;
+    if (!s || sscanf(s, "%d-%d-%dT%d:%d:%lf", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min, &sec) != 6) return 0;
+    tm.tm_year -= 1900;
+    tm.tm_mon -= 1;
+    tm.tm_sec = (int)sec;
+    int64_t t = (int64_t)timegm(&tm);
+    const char *z = strpbrk(s + 10, "Z+-");
+    if (z && *z != 'Z') {
+        int oh = 0, om = 0;
+        sscanf(z + 1, "%d:%d", &oh, &om);
+        t -= (int64_t)(*z == '-' ? -1 : 1) * (oh * 3600 + om * 60);
+    }
+    return t;
+}
+
+static void parse_fault(fault_t *f, const cJSON *j)
+{
+    memset(f, 0, sizeof *f);
+    copy_str(f->id, sizeof f->id, jstr(j, "id", ""));
+    copy_str(f->message, sizeof f->message, jstr(j, "message", "printer fault"));
+    copy_str(f->when_txt, sizeof f->when_txt, jstr(j, "time", ""));
+    f->when = parse_time(f->when_txt);
+    f->code = (int)jnum(j, "code", 0);
+    f->error = strcmp(jstr(j, "severity", "error"), "warning") != 0;
+    f->printing = jbool(j, "printing", false);
+}
+
 static void apply_status(const cJSON *st)
 {
     printer_t *p = state_lock();
@@ -89,10 +121,19 @@ static void apply_status(const cJSON *st)
         const char *s = jstr(step, "state", "");
         if (!strcmp(s, "done") || !strcmp(s, "skipped")) p->prep_done++;
     }
-    const cJSON *faults = cJSON_GetObjectItemCaseSensitive(st, "faults");
-    p->nfaults = cJSON_GetArraySize(faults);
-    const cJSON *f0 = cJSON_GetArrayItem(faults, 0);
-    copy_str(p->fault, sizeof p->fault, f0 ? jstr(f0, "message", "printer fault") : "");
+    p->prep_started = parse_time(jstr(prep, "started", ""));
+    // active faults, newest first (k2core doesn't promise an order here)
+    p->nfaults = 0;
+    const cJSON *f;
+    cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(st, "faults")) {
+        if (p->nfaults >= FAULT_MAX) break;
+        if (jbool(f, "acknowledged", false)) continue;
+        fault_t n;
+        parse_fault(&n, f);
+        int k = p->nfaults++;
+        while (k > 0 && p->faults[k - 1].when < n.when) { p->faults[k] = p->faults[k - 1]; k--; }
+        p->faults[k] = n;
+    }
     const cJSON *pl = cJSON_GetObjectItemCaseSensitive(st, "power_loss");
     p->power_loss_pending = jbool(pl, "pending", false);
     p->power_loss_resume_ok = jbool(pl, "resume_supported", false);
@@ -125,12 +166,19 @@ static void on_event(const char *agent, const char *event, const cJSON *data)
         if (cJSON_IsObject(st)) apply_status(st);
         if (!strcmp(jstr(data, "reason", ""), "power_loss")) power_loss_prompt();
     } else if (!strcmp(ev, "fault")) {
-        const char *m = jstr(data, "message", "printer fault");
+        if (jbool(data, "acknowledged", false)) return;
+        fault_t n;
+        parse_fault(&n, data);
+        // newest first; an id seen before (status and event racing) moves to the front
         printer_t *p = state_lock();
-        copy_str(p->fault, sizeof p->fault, m);
-        p->nfaults++;
+        int k = 0;
+        while (k < p->nfaults && strcmp(p->faults[k].id, n.id)) k++;
+        if (k == p->nfaults && k == FAULT_MAX) k--;
+        else if (k == p->nfaults) p->nfaults++;
+        memmove(&p->faults[1], &p->faults[0], (size_t)k * sizeof n);
+        p->faults[0] = n;
         state_unlock();
-        ui_toast_fmt(!strcmp(jstr(data, "severity", "error"), "error"), "Fault %d: %s", (int)jnum(data, "code", 0), m);
+        ui_toast_fmt(n.error, "Fault %d: %s", n.code, n.message);
     }
 }
 
@@ -209,34 +257,108 @@ void k2core_cfs_action(const char *label, const char *action)
 }
 
 // ---- faults and power loss ----
+// A fault from an earlier print stops showing in the status bar once a new print has
+// started; it stays in k2core's list until cleared. The start of the newest print is
+// latched from print_stats while one runs (total_duration counts from its start), or
+// taken from k2core's prep.started.
+static int64_t job_start;
+
+const fault_t *k2core_fault_shown(const printer_t *p)
+{
+    if (ui_busy(p) && p->total_duration > 0) job_start = (int64_t)time(NULL) - (int64_t)p->total_duration;
+    int64_t since = job_start > p->prep_started ? job_start : p->prep_started;
+    for (int i = 0; i < p->nfaults; i++) {
+        const fault_t *f = &p->faults[i];
+        // 5 s of slack: total_duration arrives a little after the print starts
+        if (f->printing && since > 0 && f->when < since - 5) continue;
+        return f;
+    }
+    return NULL;
+}
+
+static void forget_fault(const char *id)
+{
+    printer_t *p = state_lock();
+    for (int i = 0; i < p->nfaults; i++)
+        if (!strcmp(p->faults[i].id, id)) {
+            memmove(&p->faults[i], &p->faults[i + 1], (size_t)(p->nfaults - i - 1) * sizeof p->faults[0]);
+            p->nfaults--;
+            break;
+        }
+    state_unlock();
+}
+
 static void cleared_cb(void *ud, const cJSON *res, const char *err)
 {
-    if (err) { ui_toast_fmt(true, "Faults: %s", err); return; }
-    printer_t *p = state_lock();
-    p->nfaults = 0;
-    p->fault[0] = 0;
-    state_unlock();
+    char *id = ud;
+    // 404: already gone (cleared from another client)
+    if (err && moon_err_code != 404) ui_toast_fmt(true, "Clear fault: %s", err);
+    else forget_fault(id);
+    free(id);
     call("k2core_status", NULL, status_cb, NULL);
 }
 
-static void do_clear(void *ud)
+static lv_obj_t *fault_dlg;
+static char fault_dlg_id[40];
+
+static void fault_dlg_gone(lv_event_t *e) { fault_dlg = NULL; }
+static void fault_close_cb(lv_event_t *e) { ui_modal_close(fault_dlg); }
+
+void k2core_fault_clear_shown(void)
 {
-    (void)ud;
+    if (!fault_dlg_id[0]) return;
     cJSON *a = cJSON_CreateObject();
-    cJSON_AddTrueToObject(a, "all");
-    call("k2core_fault_clear", a, cleared_cb, NULL);
+    cJSON_AddStringToObject(a, "id", fault_dlg_id);
+    call("k2core_fault_clear", a, cleared_cb, str_dup(fault_dlg_id));
+    if (fault_dlg) ui_modal_close(fault_dlg);
 }
 
+static void fault_clear_cb(lv_event_t *e) { k2core_fault_clear_shown(); }
+
+// Tap on the status bar's fault: the whole message, when it happened, Clear and Close.
 void k2core_faults_dialog(void)
 {
     printer_t p;
     state_get(&p);
-    if (!p.fault[0]) return;
-    char b[320];
-    snprintf(b, sizeof b, "%s\n\n%d active fault%s. Acknowledging clears them from the screen; it does not fix "
-             "the cause.", p.fault, p.nfaults, p.nfaults == 1 ? "" : "s");
-    if (p.k2core_seen) ui_confirm("Printer fault", b, "Acknowledge all", false, do_clear, NULL);
-    else ui_confirm("Printer fault", b, "OK", false, NULL, NULL);
+    const fault_t *f = k2core_fault_shown(&p);
+    if (!f || fault_dlg) return;
+    copy_str(fault_dlg_id, sizeof fault_dlg_id, f->id);
+    char title[48], when[48], meta[200];
+    snprintf(title, sizeof title, "%s %d", f->error ? "Fault" : "Warning", f->code);
+    if (f->when > 0) {
+        time_t t = (time_t)f->when;
+        struct tm tm;
+        localtime_r(&t, &tm);
+        strftime(when, sizeof when, "%b %d, %H:%M:%S", &tm);
+    } else {
+        copy_str(when, sizeof when, f->when_txt[0] ? f->when_txt : "time unknown");
+    }
+    int more = p.nfaults - 1;
+    snprintf(meta, sizeof meta, "%s%s", when, f->printing ? ", during a print" : "");
+    if (more > 0) snprintf(meta + strlen(meta), sizeof meta - strlen(meta), "\n%d more active fault%s", more, more == 1 ? "" : "s");
+
+    lv_obj_t *b;
+    fault_dlg = ui_modal(title, 460, 290, &b);
+    lv_obj_add_event_cb(fault_dlg, fault_dlg_gone, LV_EVENT_DELETE, NULL);
+    lv_obj_t *col = mk_box(b);
+    lv_obj_set_size(col, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, 10, 0);
+    lv_obj_t *m = mk_label(col, F16, C_TEXT, f->message);
+    lv_obj_set_width(m, LV_PCT(100));
+    lv_label_set_long_mode(m, LV_LABEL_LONG_WRAP);
+    lv_obj_t *t = mk_label(col, F14, C_MUTED, meta);
+    lv_obj_set_width(t, LV_PCT(100));
+    lv_obj_t *close = mk_btn(b, NULL, "Close", BTN_NORMAL);
+    lv_obj_set_size(close, 150, 52);
+    lv_obj_align(close, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_add_event_cb(close, fault_close_cb, LV_EVENT_CLICKED, NULL);
+    // clearing acknowledges it in k2core; it does not fix the cause
+    lv_obj_t *clr = mk_btn(b, NULL, "Clear", BTN_PRIMARY);
+    lv_obj_set_size(clr, 200, 52);
+    lv_obj_align(clr, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    lv_obj_add_event_cb(clr, fault_clear_cb, LV_EVENT_CLICKED, NULL);
+    if (!p.k2core_seen) set_enabled(clr, false);
 }
 
 static void discard_cb(void *ud, const cJSON *res, const char *err)

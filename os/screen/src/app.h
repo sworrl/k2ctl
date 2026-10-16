@@ -73,6 +73,18 @@ typedef struct {
     cfs_slot_t slot[CFS_SLOTS];
 } cfs_box_t;
 
+// one k2core fault record (os/core/API.md "Fault record"), the fields the screen shows
+#define FAULT_MAX 6
+typedef struct {
+    char id[40];
+    char message[160];
+    char when_txt[32];       // "time" as k2core sent it (ISO 8601, UTC)
+    int64_t when;            // the same as Unix seconds, 0 when it did not parse
+    int code;
+    bool error;              // severity error (else warning)
+    bool printing;           // it happened while a print ran
+} fault_t;
+
 typedef struct {
     // Moonraker link and Klipper state
     bool moon_up;            // websocket connected
@@ -113,10 +125,11 @@ typedef struct {
     // k2core agent (os/core/API.md)
     bool k2core_seen;        // k2core answered k2core_status
     char k2core_version[16];
-    char fault[200];         // newest active fault message, empty when none
-    int nfaults;             // active (unacknowledged) faults
+    fault_t faults[FAULT_MAX];   // active (unacknowledged) faults, newest first
+    int nfaults;
     bool prep_running;       // k2core print prep in progress
     char prep_stage[32];
+    int64_t prep_started;    // prep.started as Unix seconds, 0 unknown
     int prep_done, prep_total;
     bool power_loss_pending;
     bool power_loss_resume_ok;

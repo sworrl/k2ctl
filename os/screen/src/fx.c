@@ -279,8 +279,12 @@ lv_obj_t *fx_ring_create(lv_obj_t *parent, int size)
 static void ring_apply(ring_t *r, float pct)
 {
     r->shown = pct;
-    lv_arc_set_value(r->ind, (int)(pct * 10));
-    if (r->glow) lv_arc_set_value(r->glow, (int)(pct * 10));
+    // 1000 would be an end angle of 360, which LVGL folds back onto the start angle for an
+    // image-filled arc and draws as a sliver; 999 ends at 359 and the round caps close it
+    int v = (int)lroundf(pct * 10);
+    if (v > 999) v = 999;
+    lv_arc_set_value(r->ind, v);
+    if (r->glow) lv_arc_set_value(r->glow, v);
     bool head = pct > 0.5f && pct < 99.5f;
     if (head) {
         float a = (270.0f + pct * 3.6f) * (float)M_PI / 180.0f;

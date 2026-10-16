@@ -25,6 +25,7 @@ void backend_power(bool on);                 // panel on/off
 // Common (hal.c)
 int hal_init(void);
 void hal_set_rotation(int deg);
+void hal_redraw_all(void);                    // full repaint of both pages (start-up, SIGCONT)
 void hal_brightness(int pct);
 void hal_sleep_check(bool keep_awake);       // blanks after g_set.sleep_min idle minutes
 bool hal_blanked(void);

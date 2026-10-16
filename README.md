@@ -151,6 +151,7 @@ A lot landed in two days. The short list:
 | 2026-10-16 | **First live switch test.** Stock to openk2 and back, on the real printer. Every stock daemon stopped and stayed stopped, the cloud went dark, and revert put it all back. |
 | 2026-10-16 | **Chamber light fades.** The light now ramps smoothly up and down instead of snapping on and off (`/api/light` takes a level and a fade time). |
 | 2026-10-16 | **First print on the open stack.** A dual SSD 5.25" bay adapter in green PETG, sliced by mainline OrcaSlicer 2.4.2, started by k2core, 116 minutes, finished clean, $1.16. See [The first print](#the-first-print-on-the-open-stack). |
+| 2026-10-16 | **Touchscreen fixes:** the progress ring drew almost empty at exactly 100 % (the arc wrapped to 0°), faults never left the status bar (now tap to see and clear), long file names now wrap cleanly, and the screen fully repaints after being paused for a bench. |
 | 2026-10-16 | **Touchscreen at 50 to 58 FPS on the printer** with every effect on, 16 to 44 % of one core, no stalls. The goal was 45+. See [k2screen](#the-touchscreen-k2screen). |
 
 ---
@@ -176,7 +177,7 @@ A lot landed in two days. The short list:
 
 <div align="center">
 
-**openk2's touchscreen, grabbed straight off the printer's framebuffer right after the first open-stack print finished.**
+**openk2's touchscreen, grabbed straight off the printer's framebuffer after the first open-stack print finished.**
 The model area shows the finished part, with Live / Model / Cam to swap between the live toolpath, the turning model and the camera:
 
 <img src="docs/screenshots/openk2/k2screen-home-on-printer.png" width="640" alt="k2screen home on the real printer: finished dual SSD adapter toolpath, job card, temperatures, controls">
@@ -185,9 +186,18 @@ The model area shows the finished part, with Live / Model / Cam to swap between 
 
 <img src="docs/screenshots/openk2/first-print-green-petg.jpg" width="640" alt="Green PETG dual SSD 5.25 inch adapter on the K2 bed">
 
-**The touchscreen's Files tab on the printer, with the cost estimate from k2ctl's print library** (the long-name overlap is a known bug):
+**The touchscreen's Files tab, with thumbnails and the cost estimate from k2ctl's print library** (desktop build, fake printer data):
 
-<img src="docs/screenshots/openk2/k2screen-files-on-printer.png" width="640" alt="k2screen files tab with cost estimate">
+<img src="os/screen/shots/files.png" width="640" alt="k2screen files tab with cost estimate">
+
+**Faults show in the status bar** (amber for warnings, red for errors). Tap one to see it in full and clear it. A fault from an earlier print stops showing once a new print starts, and stays in k2core's history:
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/openk2/k2screen-fault-banner-on-printer.png" alt="Fault banner on the printer"></td>
+    <td><img src="os/screen/shots/fault-dialog.png" alt="Fault dialog with Close and Clear"></td>
+  </tr>
+</table>
 
 **The dashboard on a phone, and the 3D toolpath view and CFS bays on a desktop:**
 
@@ -645,13 +655,14 @@ was the starting point, then it went its own way. Full docs: [os/screen/README.m
 | Model area: **Live** | The job's gcode as a toolpath, iso or top view. Finished moves in the filament colors, the rest as a faint ghost, new moves go on bright and fade into their color, and the printhead is a pulsing marker at its real position |
 | Model area: **Model** | The whole finished toolpath, turning slowly, or dragged by hand |
 | Model area: **Cam** | The chamber camera from k2cam |
-| Files | Gcode files newest first, thumbnails, time and weight, a cost estimate from k2ctl, Preview and Print (the confirm shows the estimate). Reads Creality Print's gcode headers too |
+| Files | Gcode files newest first, thumbnails, time and weight, a cost estimate from k2ctl, Preview and Print (the confirm shows the estimate). Reads Creality Print's gcode headers too. Long names wrap to two lines and end in "..." |
 | Temps | Nozzle and bed targets, presets, cool down |
 | Move | Home, jog 0.1/1/10/50 mm, motors off, emergency stop |
 | CFS | Every bay with color, type, percent left and which one feeds. Tap a bay to set its profile, re-read its tag or clear its error |
 | Fans | Part, aux and chamber exhaust sliders, light, the recommended fans for the loaded filament |
 | Costs | Every past print with filament and electricity cost, totals, failed prints, per-job detail |
 | k2ctl | k2ctl's address with a QR code for your phone, its HTTPS name, whether it's up, its version, and k2ctl's own settings |
+| Fault banner | The newest active k2core fault in the status bar, amber or red. Tap it for the full message, its time, whether it happened during a print, and Clear / Close. Faults from before the current print stop showing when a new print starts |
 | Settings | Rotation, brightness, screen-off time, touch fixes, effects level, camera mode, FPS overlay, and "Back to the stock screen" (runs `openk2 revert` after a confirm, refused while printing) |
 
 Tap the model area (or the Live / Model / Cam tabs) to switch views, or swipe. Settings can cycle
@@ -771,8 +782,8 @@ What it turned up, all fixed and deployed since:
   answer when nothing is pending. Every endpoint call now has a 10 s timeout, and the power-loss
   step is skipped when `power_loss` is 0.
 - The `END_PRINT` filament cut empties the toolhead sensor, and k2core reported that as a runout.
-  It now only reports a runout mid-file and not during `END_PRINT`. (The old false alarm from that
-  print still sits in the fault history until it's cleared, see [Known issues](#known-issues).)
+  It now only reports a runout mid-file and not during `END_PRINT`. The stale fault it left
+  in the status bar is what got the screen its tap-to-clear fault dialog.
 
 ---
 
@@ -1197,10 +1208,6 @@ shutdown that needs a power cycle anyway. Power-cycle the printer instead.
 
 | Issue | Where | Notes |
 |---|---|---|
-| A fault stays on the status bar until it's cleared | k2screen / k2core | The false end-of-print runout from the first print still shows after the fix, because fault history persists. Clear it with `k2core_fault_clear` |
-| The job card can keep the last mid-print numbers after a print completes | k2screen | Seen once after the first print: state COMPLETE, but percent and layer from earlier. Being looked at |
-| Long file names overlap the size line in the Files list | k2screen | Cosmetic |
-| Temperature labels can clip at the right edge of their card | k2screen | Cosmetic |
 | Multi-color prints, CFS load/unload, pause/resume untested on the printer | openk2 | Next tests, done supervised |
 | Power-loss resume is off | k2core | On purpose until it's verified |
 | k2ctl's LAN HTTPS certificate expires 2026-12-09 | deploy | The box that renewed it is gone. Plain HTTP on 8085 keeps working |

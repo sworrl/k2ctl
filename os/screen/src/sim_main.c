@@ -2,9 +2,11 @@
 // Moonraker and k2ctl (the real ones, or tools/fake_printer.py), walks every screen by
 // tapping the navigation bar through the same touch path as the printer, and writes PNGs.
 //   k2screen-sim [--moonraker host:port] [--k2ctl host:port] [--shots DIR] [--rotation N]
+//                [--case done]   (with fake_printer.py --done: finished job, faults, SIGCONT)
 #include "ui.h"
 #include "hal.h"
 #include "k2core.h"
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,11 +77,69 @@ static bool live_ok(void)
     return p.moon_up && !strcmp(p.klippy, "ready") && p.k2ctl_up && p.nbox > 0 && p.filename[0];
 }
 static bool model_ok(void) { return model_ready(); }
+static bool done_ok(void)
+{
+    printer_t p;
+    state_get(&p);
+    return live_ok() && !strcmp(p.pstate, "complete") && p.nfaults > 0;
+}
+static bool printing_ok(void)
+{
+    printer_t p;
+    state_get(&p);
+    return !strcmp(p.pstate, "printing");
+}
+
+static int magenta(int page)
+{
+    int n = 0;
+    for (int i = 0; i < g_panel.w * g_panel.h; i++)
+        if ((((uint32_t *)g_panel.page[page])[i] & 0xffffff) == 0xff00ff) n++;
+    return n;
+}
+
+// fake_printer.py --done: the finished job (full ring), the fault banner and its dialog,
+// Clear, a new print hiding the old job's fault, and the SIGCONT repaint after a bench.
+static int case_done(void)
+{
+    wait_for(done_ok, 15000, "the finished job and its faults");
+    run_ms(2500);                       // the ring animates to 100 % in 900 ms
+    shot("home-complete", false);
+    rect_t sb = layout("statusbar");
+    tap(sb.x + sb.w / 2, sb.y + sb.h / 2);
+    run_ms(300);
+    shot("fault-dialog", false);
+    k2core_fault_clear_shown();         // what the dialog's Clear button does
+    run_ms(1500);
+    shot("fault-cleared", false);       // the next active fault (the RFID warning) shows
+
+    // a bench run on the same framebuffer while k2screen was stopped: both pages full of
+    // someone else's pixels, then SIGCONT
+    for (int pg = 0; pg < 2; pg++)
+        for (int i = 0; i < g_panel.w * g_panel.h; i++) ((uint32_t *)g_panel.page[pg])[i] = 0xffff00ff;
+    raise(SIGCONT);
+    run_ms(300);
+    shot("sigcont-repaint", false);
+    int shown = magenta(g_panel.shown);
+    lv_obj_invalidate(lv_layer_top());  // one more frame: the other page gets its full copy
+    run_ms(300);
+    fprintf(stderr, "sim: after SIGCONT %d stale px on the shown page, %d on the other after one more frame\n",
+            shown, magenta(g_panel.shown ^ 1) + magenta(g_panel.shown));
+    if (shown || magenta(0) || magenta(1)) failures++;
+
+    k2core_print_start("falcon_vase.gcode");   // the fake keeps both faults active in k2core
+    wait_for(printing_ok, 5000, "the new print");
+    run_ms(2500);
+    shot("home-new-print", false);
+    fprintf(stderr, "sim: done, %d problem(s)\n", failures);
+    return failures ? 1 : 0;
+}
 
 int main(int argc, char **argv)
 {
     const char *moon = "127.0.0.1:7125", *k2 = "127.0.0.1:8085";
     int rot = 90, bench = 0;
+    const char *scase = "";
     const char *cam = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--moonraker") && i + 1 < argc) moon = argv[++i];
@@ -88,6 +148,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--rotation") && i + 1 < argc) rot = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--novsync")) g_sim_vsync = false;
         else if (!strcmp(argv[i], "--camera") && i + 1 < argc) cam = argv[++i];
+        else if (!strcmp(argv[i], "--case") && i + 1 < argc) scase = argv[++i];
         else if (!strcmp(argv[i], "--bench")) bench = i + 1 < argc && argv[i + 1][0] != '-' ? atoi(argv[++i]) : 20;
     }
     // fresh settings each run so the shots don't depend on an earlier session
@@ -105,6 +166,7 @@ int main(int argc, char **argv)
         for (;;) run_ms(1000);
     }
 
+    if (!strcmp(scase, "done")) return case_done();
     wait_for(live_ok, 15000, "Moonraker + k2ctl data");
     wait_for(model_ok, 20000, "the toolpath");
     run_ms(1500);                       // a few motion updates so the marker settles
