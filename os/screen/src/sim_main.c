@@ -3,9 +3,12 @@
 // tapping the navigation bar through the same touch path as the printer, and writes PNGs.
 //   k2screen-sim [--moonraker host:port] [--k2ctl host:port] [--shots DIR] [--rotation N]
 //                [--case done]   (with fake_printer.py --done: finished job, faults, SIGCONT)
+//                [--case sleep]  (idle power-down: backlight commands, nothing drawn while
+//                                 dark, wake-only first touch, wake on print state and faults)
 #include "ui.h"
 #include "hal.h"
 #include "k2core.h"
+#include "camera.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,11 +35,16 @@ static void tap(int x, int y)
     run_ms(150);
 }
 
-static void tap_nav(scr_id_t i)
+static void tap_nav_only(scr_id_t i)
 {
     rect_t r = layout("navbar");
     int bw = (r.w - 8 - 4 * (SCR_COUNT - 1)) / SCR_COUNT;
     tap(r.x + 4 + (int)i * (bw + 4) + bw / 2, r.y + r.h / 2);
+}
+
+static void tap_nav(scr_id_t i)
+{
+    tap_nav_only(i);
     run_ms(350);                        // the slide between screens takes 180 ms
     if (ui_current() != i) fprintf(stderr, "sim: tap on nav %d did not switch screens (touch mapping?)\n", (int)i);
 }
@@ -135,6 +143,134 @@ static int case_done(void)
     return failures ? 1 : 0;
 }
 
+// ---- --case sleep ----
+#define POWER_LOG "build/sim/power.log"
+
+static void check(bool ok, const char *what)
+{
+    fprintf(stderr, "sim: %s: %s\n", ok ? "ok" : "FAILED", what);
+    if (!ok) failures++;
+}
+
+// the last line the panel commands wrote (they run detached, so give them a moment)
+static void last_power(char *out, size_t n)
+{
+    run_ms(400);
+    out[0] = 0;
+    FILE *f = fopen(POWER_LOG, "r");
+    if (!f) return;
+    char line[64];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\n")] = 0;
+        copy_str(out, n, line);
+    }
+    fclose(f);
+}
+
+static bool k2core_ok(void)
+{
+    printer_t p;
+    state_get(&p);
+    return p.k2core_seen;
+}
+
+static bool conf_case(const char *text, const char *off, const char *on)
+{
+    const char *path = "build/sim/legacy.conf";
+    FILE *f = fopen(path, "w");
+    if (!f) return false;
+    fputs(text, f);
+    fclose(f);
+    settings_t s;
+    conf_defaults(&s);
+    conf_load(&s, path);
+    remove(path);
+    return !strcmp(s.screen_off_cmd, off) && !strcmp(s.screen_on_cmd, on);
+}
+
+static int case_sleep(void)
+{
+    // settings files: old defaults become the backlight, custom commands stay as written
+    check(conf_case("screen_off_cmd = screen.sh off\nscreen_on_cmd = screen.sh on\n", "", ""), "old screen.sh defaults read as the backlight");
+    check(conf_case("screen_off_cmd = brightness.sh 0\nscreen_on_cmd = brightness.sh 80\n", "brightness.sh 0", "brightness.sh 80"), "custom commands kept as written");
+
+    // the backlight path, logged instead of run
+    remove(POWER_LOG);
+    copy_str(g_set.brightness_cmd, sizeof g_set.brightness_cmd, "echo bl %d >> " POWER_LOG);
+    g_set.screen_off_cmd[0] = g_set.screen_on_cmd[0] = 0;
+    g_set.brightness = 55;
+    wait_for(live_ok, 15000, "Moonraker + k2ctl data");
+    wait_for(model_ok, 20000, "the toolpath");
+    wait_for(k2core_ok, 15000, "k2core");
+    model_set_view(2);
+    run_ms(2500);
+    char buf[96];
+    cam_status(buf, sizeof buf);
+    check(strcmp(buf, "camera off") != 0, "camera runs while lit");
+
+    char bl[64];
+    hal_blank();
+    last_power(bl, sizeof bl);
+    check(!strcmp(bl, "bl 0"), "blank sets the backlight to 0");
+    run_ms(300);
+    uint32_t f0 = hal_frames();
+    run_ms(2000);                       // the fake job keeps printing and moving meanwhile
+    check(hal_frames() == f0, "no frames drawn while dark");
+    cam_status(buf, sizeof buf);
+    check(!strcmp(buf, "camera off"), "camera off while dark");
+
+    // first touch on a dark panel: wakes, presses nothing
+    tap_nav_only(SCR_FILES);
+    run_ms(350);
+    check(!hal_blanked(), "touch wakes the panel");
+    check(ui_current() == SCR_HOME, "the waking touch pressed nothing");
+    last_power(bl, sizeof bl);
+    check(!strcmp(bl, "bl 55"), "wake restores the configured brightness");
+    run_ms(500);
+    check(hal_frames() > f0, "frames drawn again after wake");
+    cam_status(buf, sizeof buf);
+    check(strcmp(buf, "camera off") != 0, "camera back after wake");
+    tap_nav(SCR_FILES);                 // lit now: the same tap switches screens
+    check(ui_current() == SCR_FILES, "a touch on a lit panel works");
+    tap_nav(SCR_HOME);
+
+    // wake by itself: print finished
+    hal_blank();
+    run_ms(500);
+    printer_t *ps = state_lock();
+    copy_str(ps->pstate, sizeof ps->pstate, "complete");
+    state_unlock();
+    run_ms(500);
+    check(!hal_blanked(), "a finished print wakes the panel");
+
+    // wake by itself: a new fault
+    hal_blank();
+    run_ms(500);
+    ps = state_lock();
+    memmove(&ps->faults[1], &ps->faults[0], sizeof ps->faults[0] * (FAULT_MAX - 1));
+    memset(&ps->faults[0], 0, sizeof ps->faults[0]);
+    copy_str(ps->faults[0].id, sizeof ps->faults[0].id, "sim-sleep-fault");
+    copy_str(ps->faults[0].message, sizeof ps->faults[0].message, "test fault");
+    ps->faults[0].error = true;
+    if (ps->nfaults < FAULT_MAX) ps->nfaults++;
+    state_unlock();
+    run_ms(500);
+    check(!hal_blanked(), "a new fault wakes the panel");
+
+    // custom commands are run as written
+    copy_str(g_set.screen_off_cmd, sizeof g_set.screen_off_cmd, "echo custom off >> " POWER_LOG);
+    copy_str(g_set.screen_on_cmd, sizeof g_set.screen_on_cmd, "echo custom on >> " POWER_LOG);
+    hal_blank();
+    last_power(bl, sizeof bl);
+    check(!strcmp(bl, "custom off"), "custom off command used");
+    hal_wake();
+    last_power(bl, sizeof bl);
+    check(!strcmp(bl, "custom on"), "custom on command used");
+
+    fprintf(stderr, "sim: sleep, %d problem(s)\n", failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *moon = "127.0.0.1:7125", *k2 = "127.0.0.1:8085";
@@ -167,6 +303,7 @@ int main(int argc, char **argv)
     }
 
     if (!strcmp(scase, "done")) return case_done();
+    if (!strcmp(scase, "sleep")) return case_sleep();
     wait_for(live_ok, 15000, "Moonraker + k2ctl data");
     wait_for(model_ok, 20000, "the toolpath");
     run_ms(1500);                       // a few motion updates so the marker settles

@@ -30,8 +30,8 @@ typedef struct {
     int bed_max;
     int use_k2core;          // try the k2core agent methods before the fallbacks
     char brightness_cmd[128];// printf format, %d = 0..100
-    char screen_on_cmd[128];
-    char screen_off_cmd[128];
+    char screen_on_cmd[128]; // empty: brightness_cmd with `brightness`
+    char screen_off_cmd[128];// empty: brightness_cmd with 0
     char revert_cmd[128];
     char k2ctl_https[128];   // k2ctl's HTTPS name, e.g. https://k2ctl.example.com (k2ctl has no API for it)
     char camera[96];         // host:port of k2cam's screen feed

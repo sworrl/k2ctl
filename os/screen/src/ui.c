@@ -173,11 +173,49 @@ void ui_show(scr_id_t id)
         vis(pages[id], true);
 }
 
+// The panel wakes by itself for what the owner should see: a new fault, and a print that
+// starts, finishes, ends in an error or is cancelled. The idle timer then runs again.
+// The first state seen and the faults k2core already had when it first answered are the
+// baseline, not news.
+#define SEEN_MAX 16
+static void wake_watch(const printer_t *p)
+{
+    static char seen[SEEN_MAX][40], was[16];
+    static int nseen;
+    static bool armed, prep_was;
+    const char *why = NULL;
+    bool was_armed = armed;
+    for (int i = 0; i < p->nfaults; i++) {
+        int n = nseen < SEEN_MAX ? nseen : SEEN_MAX, k = 0;
+        while (k < n && strcmp(seen[k], p->faults[i].id)) k++;
+        if (k < n) continue;
+        copy_str(seen[nseen++ % SEEN_MAX], sizeof seen[0], p->faults[i].id);
+        if (was_armed) why = "a new fault";
+    }
+    if (p->k2core_seen) armed = true;
+    // print_stats.state; a Moonraker gap keeps the last state, so a reconnect is no change
+    if (p->moon_up && p->pstate[0] && strcmp(p->pstate, was)) {
+        bool start = !strcmp(p->pstate, "printing") && strcmp(was, "paused");
+        bool end = !strcmp(p->pstate, "complete") || !strcmp(p->pstate, "cancelled") || !strcmp(p->pstate, "error");
+        if (was[0] && (start || end)) why = start ? "print start" : p->pstate;
+        copy_str(was, sizeof was, p->pstate);
+    }
+    // k2core's print prep (heating, CFS) comes before print_stats says printing
+    if (p->prep_running && !prep_was && was_armed) why = "print prep";
+    prep_was = p->prep_running;
+    if (why) {
+        if (hal_blanked()) fprintf(stderr, "k2screen: panel woken: %s\n", why);
+        hal_wake();
+        fx_wake();
+    }
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
     printer_t p;
     state_get(&p);
+    wake_watch(&p);                    // first, so this tick's updates are drawn
     update_statusbar(&p);
     // the model view keeps tracking the print while other screens are open
     fx_tick(&p);

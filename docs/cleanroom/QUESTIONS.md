@@ -231,3 +231,52 @@ Tags as in README.md. "Needs a print" items stay open below.
     Update (k2core, 2026-10-16): question 19 is closed. The jumps were a sampling artifact; the
     re-measured fade (deployed build, HTTP transport) was smooth. HTTP transport (default) and
     readback stay.
+
+## From the k2core builder, light idle-off (2026-10-16)
+
+1. Prep and CFS load/unload: the spec defines idle as "not printing and not paused", but k2core's
+   prep fades the light on while `print_stats` is still `standby`, and a stock-mode prep or a CFS
+   load can be long. k2core treats its own prep and CFS operations as not idle (no timer). Prints
+   started by other clients have no such hold before `printing`. Is that right?
+2. `complete`, `cancelled` and `error` all count as idle (only `printing` and `paused` hold the
+   light). Should `error` (a fault the owner may want to look at in the chamber) keep the light on?
+3. "Turned on" is detected from the reported `output_pin LED` value, sampled once a second. A
+   light switched on and off again within a second, or set to the same level it already had, does
+   not restart the timer. Assumed fine.
+4. If the idle-off fade does not take (the pin still reads above 0 after 30 s), the timer starts
+   over and tries again after another `idle_off_min`. No fault is raised. Assumed fine.
+5. While Klipper is not `ready` or the pin value is unknown (after a Klipper restart until the
+   subscription reports it), there is no timer; it starts fresh, full length, once the value is
+   reported. Assumed fine.
+6. Range: `idle_off_min` accepts 0..1440. The spec gave no upper bound.
+7. Status shape: `k2core_status.light` = `{"value": <duty or null>, "idle_off_min": N,
+   "idle_off_s": <seconds left or null>}`, plus a `k2core:state` event with reason `light` when
+   the timer starts, stops or fires (not on every restart). k2screen can show or ignore it.
+
+## From the screen builder, idle power-down (2026-10-16)
+
+1. Item 6 workaround vs. item 1: the printer's `screen.conf` holds `screen_on_cmd = brightness.sh 80`.
+   It is a custom value, so it is used as written, and every wake goes to 80 whatever the
+   brightness slider says. Item 1 (the user's brightness survives a sleep) only applies once those
+   two lines are removed or emptied. Should openk2 (or whoever swaps the binary) delete them, or
+   should `brightness.sh 0` / `brightness.sh <n>` also count as "old default"?
+2. "A print finishes": k2screen also wakes when `print_stats.state` becomes `error` (a print that
+   ended in an error). The spec lists finishes, cancelled and starts only. Keep `error`?
+3. "Starts": k2screen wakes when `print_stats.state` becomes `printing` from anything except
+   `paused` (a resume is not a start), and also when k2core's prep begins (`prep.running` turns
+   true), since a k2core start heats for minutes before `printing`. Is waking at prep right?
+4. "A new fault": a fault id not seen before in this run. The faults k2core already holds when it
+   first answers `k2core_status` are the baseline and do not wake, and neither do faults from an
+   earlier print that the status bar hides. A fault that arrives as an event before k2core's first
+   status answer is also treated as baseline. Assumed fine.
+5. Wake when already lit: the same events restart the idle timer (full `sleep_min` from the
+   event). The spec says "then the normal idle timer runs again"; assumed that applies when lit too.
+6. Keeping the panel lit while printing: not in the spec, so the timer runs during a print as
+   before (a print start and end wake it). Should a print hold the panel on?
+7. A k2screen killed while dark (procd restart, `openk2 revert`): a restarted k2screen lights the
+   panel at start, but the stock `display-server` after a revert is only known to run
+   `screen.sh on` (core-ui.md section 5), which does not touch the backlight. Is a dark panel after
+   a revert possible? If so, `openk2 revert` should run `brightness.sh <level>` (spec-side or
+   system-scripts fix; k2screen has no exit hook for SIGKILL).
+8. While dark, a new job's gcode is not loaded or parsed for the model view; it loads on wake.
+   Since a print start wakes the panel this is normally immediate. Assumed fine.

@@ -137,6 +137,19 @@ request stops the running fade before the first new step. The prep's `light` ste
 waits for it. Used by `k2core_light` and the device-socket `lightSw`. Same behavior as k2ctl's
 `/api/light`.
 
+Idle-off: the light is idle when `print_stats.state` is not `printing` or `paused` and
+`output_pin LED` reports a value above 0. The value comes from the Moonraker subscription, so a
+light turned on by anyone (k2core, k2ctl, the screen, a macro, the console) counts. Once a
+second k2core checks: idle with the light on starts a `light.idle_off_min` timer (10 min), a
+change of level restarts it, the light going off or a print starting cancels it. When it runs
+out k2core logs one line and fades the light off over `light.ramp_ms` with the normal fade.
+While that fade runs a falling value is ignored and a rising one (someone turning it on) starts
+a new timer; if the pin still reads above 0 after 30 s the timer starts over. It never fires
+while printing or paused, while Klipper is not ready, while the pin value is unknown (after a
+Klipper restart until it is reported again), or while k2core's own prep or a CFS load/unload
+runs (the prep fades the light on before `print_stats` says `printing`). `k2core_status.light`
+shows the seconds left. `light.idle_off_min` 0 turns it off.
+
 ## Safety
 
 See SAFETY.md. The monitor runs once a second on the latest snapshot and returns actions; the
@@ -248,6 +261,7 @@ k2core refuses to start (catches typos). `k2core -print-default-config` prints t
 | `light.ramp_ms` | 800 | default fade time, 0..10000 |
 | `light.steps_per_s` | 25 | 1..50 |
 | `light.gamma` | 2.2 | perceptual curve, 1..4 |
+| `light.idle_off_min` | 10 | fade the light off after this many minutes on with no print running or paused, 0..1440; 0 disables |
 | `devsock.enabled` | true | LAN only; restores k2ctl's dashboard (ws :9999) and Creality Print |
 | `devsock.bind` | `0.0.0.0` | |
 | `devsock.ws_port`, `devsock.http_port` | 9999, 80 | 0 disables a port |

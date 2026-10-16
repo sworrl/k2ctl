@@ -499,6 +499,19 @@ its queue pair. [O] (C1, earlier map 2026-09-10)
 - The dropbear restart on UI start drops nothing in practice (existing sessions survived), but a
   replacement should not copy it.
 
+### Panel power on this kernel (2026-10-16, openk2 running, idle printer)
+
+- `screen.sh off` does NOT darken the panel. After it, `/sys/class/disp/disp/attr/sys` still shows
+  `lcd output backlight(204)` at 58 fps, both with k2screen running and with k2screen stopped
+  (SIGSTOP). [O]
+- `brightness.sh 0` does: the same line reads `backlight(  0)`, and `brightness.sh 80` brings it
+  back to `backlight(204)` at once. `brightness.sh` with no argument reads the level back (0..100).
+  Levels 1..9 all map to PWM 25, 100 to 255, the rest linearly. [O][F]
+- So the working blank is the backlight at 0, and the working wake is the user's brightness again.
+  The stock `screen.sh on|off` pair can stay in the wake path (harmless), but it is not a blank.
+- There is no `/sys/class/backlight`; the backlight is only reachable through `brightness.sh`
+  (debugfs `dispdbg`). [O]
+
 ### What a drop-in replacement must do
 
 Own fb0 and event0 alone, implement idle blanking and wake, touch `/tmp/load_done` after start,

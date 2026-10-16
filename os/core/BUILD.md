@@ -12,7 +12,7 @@ make build    # host binary: bin/k2core
 The Makefile uses `/Users/reaver/.local/opt/go/bin/go` with `GOTOOLCHAIN=local
 GOPATH=$HOME/.cache/k2os-go`. Override `GO=` elsewhere. The ARM build is
 `CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags '-s -w'`.
-Size on 2026-10-16: 6,488,216 bytes, ELF 32-bit ARM EABI5, statically linked, stripped.
+Size on 2026-10-16 (after the light idle-off): 6,815,896 bytes, ELF 32-bit ARM EABI5, statically linked, stripped.
 
 On the printer: `/mnt/UDISK/openk2/bin/k2core` started by `/etc/init.d/openk2` (system/) with no
 arguments. Config `/mnt/UDISK/openk2/core.json` (see DESIGN.md, `core.example.json`). Flags:
@@ -119,11 +119,26 @@ appendix A:
   pausing within 60 s. Test `safety.TestNoFalseRunout`.
 - `boxsInfo` lists box 0 and connected CFS units only. Test `devsock.TestBoxsInfo`.
 
+## Light idle-off (change request "idle power-down", 2026-10-16)
+
+- New `light.idle_off_min` (default 10, 0 disables, 0..1440). `internal/light.IdleOff` decides
+  from the subscribed `output_pin LED` value and `print_stats.state`, once a second in the
+  service tick; when it runs out k2core logs one line and fades the light off with the normal
+  fade. Held while printing, paused, Klipper not ready, pin value unknown, or a k2core prep or
+  CFS load/unload running. `k2core_status.light` = `{value, idle_off_min, idle_off_s}`.
+- Tests: `light/idle_test.go` (starts when a print ends with the light on, starts when the light
+  is turned on externally while idle, restarts on a level change, cancelled on print start, never
+  fires while printing or paused, 0 disables, unknown value, turned on during the fade-off, retry
+  after a failed fade), `config.TestLightIdleOff`, `core.TestLightIdleOff` (fake Moonraker reports
+  the LED on, status shows the timer, fade to 0 after 10 min of virtual clock).
+- Built, not yet tested on the printer.
+
 ## Clean-room log
 
 | Date | Builder | Sources used |
 |---|---|---|
 | 2026-10-15/16 | Implementation agent for sworrl (os/core) | `docs/cleanroom/README.md`, `core-ui.md`, `klipper-extras.md`, `network-cloud.md`, `system-boot.md`, `camera-ai.md`, `QUESTIONS.md` (including the spec side's 2026-10-16 answers), `STATUS.md`, `LOG.md`; network-cloud.md appendix A; `os/README.md`; `os/system/openk2` and `openk2.init` (to avoid overlapping duties); k2ctl's own Go code for style (`internal/moonraker/client.go`); Moonraker docs (external API: extensions/agents, `server.connection.identify`, JSON-RPC notifications); upstream Klipper documentation as publicly known (API_Server.md, G-Codes.md for `TURN_OFF_HEATERS`, Command_Templates.md for `rename_existing` and `action_call_remote_method`; not re-fetched this session); hostap wpa_supplicant control interface protocol (unix datagram socket, text commands); IEEE 802.11i PBKDF2 test vector; RFC 8018 (PBKDF2); RFC 6455 via gorilla/websocket; OpenWrt UCI `system.ntp`; Go standard library docs |
+| 2026-10-16 | Implementation agent for sworrl (os/core, light idle-off) | `docs/cleanroom/STATUS.md` (change request "idle power-down"), `QUESTIONS.md`; `os/core` itself; Go standard library docs |
 
 I read only docs/cleanroom/, os/ and public sources. I did not read Creality binaries,
 disassembly, re/, or the spec side's scratch material.

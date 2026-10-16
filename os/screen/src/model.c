@@ -389,7 +389,7 @@ static void orbit_frame(uint32_t dt)
 static void cam_tick(lv_timer_t *t)
 {
     (void)t;
-    if (view != MV_CAM || !cam_px) return;
+    if (view != MV_CAM || !cam_px || hal_blanked()) return;
     if (cam_take(cam_px, vw, vh)) {
         prof_mark("camera frame");
         if (dsc.data != (const uint8_t *)cam_px) show_buffer(cam_px);
@@ -510,12 +510,13 @@ static void marker_glide(void)
 static void anim_tick(lv_timer_t *t)
 {
     (void)t;
-    if (fx_ambient()) return;          // the frame clock does it
+    if (fx_ambient() || hal_blanked()) return;   // the frame clock does it, or nobody sees it
     marker_glide();
 }
 
 static void frame_cb(uint32_t dt)
 {
+    if (hal_blanked()) return;         // the clock pauses on its next tick; until then, nothing
     grow(true);
     marker_glide();
     orbit_frame(dt);
@@ -633,8 +634,22 @@ void model_create(lv_obj_t *parent, int w, int h)
 
 void model_update(const printer_t *p)
 {
+    static bool dark;
     if (!card) return;
     last = *p;
+
+    // dark panel: no camera fetch or decode, no gcode load, no drawing. On wake the view is
+    // set up again (the camera reconnects) and one full render catches the live view up.
+    if (hal_blanked()) {
+        dark = true;
+        cam_set_active(false, vw, vh);  // every tick: a rebuild while dark would turn it back on
+        return;
+    }
+    if (dark) {
+        dark = false;
+        set_view(view);
+        request_render();
+    }
 
     bool has_job = p->filename[0] && strcmp(p->pstate, "standby") != 0;
     const char *want = has_job ? p->filename : preview_path;

@@ -20,7 +20,6 @@ int backend_open(panel_t *p);
 void backend_flip(int page);                 // show page, wait for vsync when possible
 const char *backend_vsync_mode(void);
 bool backend_touch(int *x, int *y);          // panel pixels; true while pressed
-void backend_power(bool on);                 // panel on/off
 
 // Common (hal.c)
 int hal_init(void);
@@ -28,6 +27,8 @@ void hal_set_rotation(int deg);
 void hal_redraw_all(void);                    // full repaint of both pages (start-up, SIGCONT)
 void hal_brightness(int pct);
 void hal_sleep_check(bool keep_awake);       // blanks after g_set.sleep_min idle minutes
+void hal_blank(void);                        // backlight off, no drawing until hal_wake
+void hal_wake(void);                         // backlight on, full repaint, idle timer restarts
 bool hal_blanked(void);
 void hal_logical_to_panel(int lx, int ly, int *px, int *py);
 uint32_t hal_frames(void);                   // frames shown since start

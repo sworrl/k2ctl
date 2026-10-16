@@ -55,3 +55,69 @@
 - Spec-side note for anyone grabbing the screen: `/dev/fb0` is double-buffered (virtual 480x1600).
   Read the page at `/sys/class/graphics/fb0/pan`'s y offset; the other page is the hidden one, up to
   two frames old.
+
+## Change request: idle power-down, 2026-10-16 (owner: "the chamber light and the screen dont idle off")
+
+Both are requirements for the builders. Facts are in `core-ui.md` section 5, "Panel power on this
+kernel".
+
+### k2screen (os/screen)
+
+Observed: with `sleep_min = 1`, k2screen ran its `screen_off_cmd` (`screen.sh off`) on time, after
+one minute with no touch, and the panel stayed lit. The timer is fine, the off command is not. [O]
+
+1. Blank by setting the backlight to 0 (`brightness.sh 0`). Wake by setting the user's configured
+   brightness again, not a fixed number, so a brightness change in settings survives a sleep.
+2. The defaults must work on a K2 with no config edits. Configs written by older builds hold
+   `screen_off_cmd = screen.sh off` and `screen_on_cmd = screen.sh on`; treat those exact values as
+   the old default and use the new behavior, so existing installs are fixed by the binary swap.
+   A custom command the owner typed in still wins.
+3. Keep the first touch on a dark panel as wake-only (it must never press a button).
+4. While dark, do no rendering work beyond what is needed to notice a touch and keep state current
+   (no effects, no camera decode, no model view frames).
+5. Wake by itself, without a touch, when a new fault appears, and when a print finishes, is
+   cancelled or starts. Then the normal idle timer runs again.
+6. Spec-side workaround in place until the swap: the printer's `screen.conf` has
+   `screen_off_cmd = brightness.sh 0` and `screen_on_cmd = brightness.sh 80`. With item 2 the new
+   binary must handle these too (they are custom values, so they are used as written).
+
+k2screen idle power-down: built 2026-10-16 (ARMv7 936,664 bytes), desktop `--case sleep` checks
+pass (16/16) along with the walk and `--case done`; built, not yet tested on the printer.
+
+### k2core (os/core): chamber light idle-off
+
+Today nothing turns the chamber light off: k2core fades it on in the print prep and only a user
+turns it off. Required:
+
+1. New settings in the `light` block: `idle_off_min` (default 10; 0 disables) and nothing else
+   unless needed.
+2. The light is "idle" when `print_stats.state` is not `printing` and not `paused`, and the light
+   is on (`output_pin LED` value above 0).
+3. Start the timer when the printer becomes idle with the light on, and when the light is turned on
+   (by anyone, any path: k2core, k2ctl, the screen, a macro, the console) while idle. Track the LED
+   from Moonraker's object status, not only from k2core's own commands, since k2ctl and macros set
+   it directly.
+4. When the timer runs out, fade the light off with the existing fade path, and log one line.
+5. Never turn it off while `printing` or `paused`, and cancel the timer the moment a print starts.
+   The prep's light step keeps fading it on at print start, as today.
+6. Changing the level while idle (on to a different level) restarts the timer.
+7. Report the timer through `k2core_status` (or the equivalent status call): seconds left, or none.
+
+k2core light idle-off: built 2026-10-16 (ARMv7 6,815,896 bytes, `light.idle_off_min`, status
+`k2core_status.light.idle_off_s`), go vet and go test -race pass; not yet tested on the printer.
+
+### Idle power-down checked on the printer, 2026-10-16 12:02-12:05 printer time (idle, standby)
+
+- k2core 6,815,896 bytes deployed (binary swap, procd respawn). `k2core_status` showed
+  `light.idle_off_s` 589 right after start, light on, `print_stats` standby. At 12:03:21 it logged
+  "on at duty 1.000 with no print for 10 min ... fading it off" and faded to 0 in 824 ms. Moonraker
+  `output_pin LED` read 0.0 afterwards. [O]
+- k2screen 936,664 bytes deployed, the two stopgap lines removed from `screen.conf` (old binary had
+  left the panel dark; the new one lit it to `backlight(204)` at start, brightness 80). With
+  `sleep_min = 2` the backlight read `backlight(  0)` at 2 min. CPU: 326 ticks per 20 s awake (full
+  effects), 25 ticks per 20 s dark. [O]
+- Not yet checked on hardware: wake on touch with the new binary, auto-wake on print start, finish
+  and new fault. Next print covers the print ones.
+- Open: `openk2 revert` while the panel is dark leaves the backlight at 0 under the stock app (stock
+  only runs `screen.sh on`). Revert should run `brightness.sh` with a sane level first. For the
+  os/system builder.

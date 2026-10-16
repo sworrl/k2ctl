@@ -41,19 +41,20 @@ type Klippy interface {
 }
 
 type Service struct {
-	cfg     *config.Config
-	log     *log.Logger
-	version string
-	mr      *moon.Client
-	uds     Klippy
-	st      *printer.State
-	faults  *faults.Store
-	mon     *safety.Monitor
-	wifi    *wifi.Manager
-	sys     *sysinfo.Manager
-	devsock *devsock.Server
-	light   *light.Fader
-	httpc   *http.Client
+	cfg       *config.Config
+	log       *log.Logger
+	version   string
+	mr        *moon.Client
+	uds       Klippy
+	st        *printer.State
+	faults    *faults.Store
+	mon       *safety.Monitor
+	wifi      *wifi.Manager
+	sys       *sysinfo.Manager
+	devsock   *devsock.Server
+	light     *light.Fader
+	lightIdle *light.IdleOff
+	httpc     *http.Client
 	// Exec runs helper programs (beep, reboot). Swapped in tests.
 	Exec wifi.Runner
 	now  func() time.Time
@@ -145,6 +146,7 @@ func New(cfg *config.Config, l *log.Logger, version string, uds Klippy) *Service
 		Send: s.lightSend, Current: s.lightDuty,
 		StepsPerS: cfg.Light.StepsPerS, Gamma: cfg.Light.Gamma, Log: l.Printf,
 	}
+	s.lightIdle = &light.IdleOff{After: time.Duration(cfg.Light.IdleOffMin) * time.Minute}
 	s.registerMethods()
 	return s
 }
@@ -544,11 +546,33 @@ func (s *Service) Tick() {
 	now := s.now()
 	sn := s.st.Snapshot()
 	s.trackJob(sn)
-	for _, a := range s.mon.Tick(now, sn, s.busy()) {
+	busy := s.busy()
+	for _, a := range s.mon.Tick(now, sn, busy) {
 		s.doSafety(a, sn)
 	}
+	s.checkLightIdle(now, sn, busy)
 	s.checkWaits(now, sn)
 	s.expireConfirms(now)
+}
+
+// checkLightIdle runs the chamber light's idle-off timer on the subscribed status. Idle means
+// Klipper ready, print_stats known and not printing or paused, and no k2core prep or CFS load
+// running (the prep fades the light on before print_stats says printing).
+func (s *Service) checkLightIdle(now time.Time, sn printer.Snapshot, busy bool) {
+	ps := sn.PrintState()
+	idle := sn.KlippyState() == "ready" && ps != "" && !sn.Active() && !busy
+	duty, known := printer.AsFloat(sn.Get("output_pin LED", "value"))
+	_, wasRunning := s.lightIdle.Remaining(now)
+	fire := s.lightIdle.Update(now, idle, duty, known)
+	_, running := s.lightIdle.Remaining(now)
+	if fire {
+		s.log.Printf("light: on at duty %.3f with no print for %d min (print_stats %s), fading it off",
+			duty, s.cfg.Light.IdleOffMin, ps)
+		s.Light(0, -1)
+	}
+	if fire || running != wasRunning {
+		s.emit("light")
+	}
 }
 
 func (s *Service) prepRunning() bool {
@@ -777,10 +801,24 @@ func (s *Service) Status() map[string]any {
 			"pending": sn.PowerLossPending(), "filename": sn.Filename(),
 			"resume_supported": s.cfg.Safety.PowerLossResume,
 		},
+		"light":    s.lightStatus(sn),
 		"confirms": confirms,
 		"wifi":     wifiSt,
 		"system":   s.sys.Short(),
 	}
+}
+
+// lightStatus is k2core_status.light: the pin's reported value (nil until reported) and the
+// seconds left on the idle-off timer (nil when no timer runs).
+func (s *Service) lightStatus(sn printer.Snapshot) map[string]any {
+	var value, left any
+	if v, ok := printer.AsFloat(sn.Get("output_pin LED", "value")); ok {
+		value = v
+	}
+	if d, ok := s.lightIdle.Remaining(s.now()); ok {
+		left = int64(d.Round(time.Second) / time.Second)
+	}
+	return map[string]any{"value": value, "idle_off_min": s.cfg.Light.IdleOffMin, "idle_off_s": left}
 }
 
 func (s *Service) identity() (string, string) {

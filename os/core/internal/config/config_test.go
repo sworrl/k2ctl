@@ -49,3 +49,25 @@ func TestLoadRejects(t *testing.T) {
 		}
 	}
 }
+
+// light.idle_off_min: 10 by default, kept when an older config has a light block without it,
+// 0 allowed (disabled), negative refused.
+func TestLightIdleOff(t *testing.T) {
+	if d := Default(); d.Light.IdleOffMin != 10 {
+		t.Fatalf("default %d, want 10", d.Light.IdleOffMin)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "core.json")
+	os.WriteFile(p, []byte(`{"light":{"ramp_ms":1200}}`), 0o644)
+	if c, err := Load(p); err != nil || c.Light.IdleOffMin != 10 || c.Light.RampMS != 1200 {
+		t.Fatalf("old light block: %+v %v", c, err)
+	}
+	os.WriteFile(p, []byte(`{"light":{"idle_off_min":0}}`), 0o644)
+	if c, err := Load(p); err != nil || c.Light.IdleOffMin != 0 {
+		t.Fatalf("0 must load: %v", err)
+	}
+	os.WriteFile(p, []byte(`{"light":{"idle_off_min":-1}}`), 0o644)
+	if _, err := Load(p); err == nil {
+		t.Fatal("-1 must be refused")
+	}
+}

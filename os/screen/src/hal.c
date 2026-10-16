@@ -214,6 +214,18 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px_map)
     lv_display_flush_ready(d);
 }
 
+// Panel power. On this kernel `screen.sh off` leaves the backlight lit (core-ui.md
+// section 5), so an empty command means the backlight: 0 blanks, the configured brightness
+// wakes, and a brightness change in settings survives a sleep. A command set in the
+// settings file is run as written. One command either way, so two shells never race over
+// the level.
+static void panel_power(bool on)
+{
+    const char *cmd = on ? g_set.screen_on_cmd : g_set.screen_off_cmd;
+    if (cmd[0]) run_detached(cmd);
+    else hal_brightness(on ? g_set.brightness : 0);
+}
+
 static void read_cb(lv_indev_t *in, lv_indev_data_t *data)
 {
     (void)in;
@@ -222,10 +234,8 @@ static void read_cb(lv_indev_t *in, lv_indev_data_t *data)
     if (down) last_input = now_ms();
     if (blanked && down) {
         // first touch only wakes the panel, it never presses a button
-        blanked = false;
+        hal_wake();
         swallow = true;
-        backend_power(true);
-        lv_display_trigger_activity(disp);
     }
     if (swallow) {
         if (!down) swallow = false;
@@ -311,8 +321,7 @@ int hal_init(void)
     // LVGL's timers tick at 5 ms so a frame is always ready when the vsync wait returns;
     // touch doesn't need that, 10 ms is plenty
     lv_timer_set_period(lv_indev_get_read_timer(indev), 10);
-    backend_power(true);
-    hal_brightness(g_set.brightness);
+    panel_power(true);                  // also lights a panel a killed instance left dark
     last_input = now_ms();
     fprintf(stderr, "k2screen: %dx%d logical, rotation %d, %s, vsync: %s\n", lw, lh, rot,
             g_panel.page[1] ? "two pages" : "single buffer", backend_vsync_mode());
@@ -346,12 +355,31 @@ void hal_brightness(int pct)
     run_detached(cmd);
 }
 
+// Dark: invalidation is off, so widgets and state keep updating but LVGL draws nothing,
+// copies nothing and never waits for a vsync. Touch is still read (that is the wake).
+void hal_blank(void)
+{
+    if (blanked || !disp) return;
+    blanked = true;
+    lv_display_enable_invalidation(disp, false);
+    panel_power(false);
+}
+
+// Touch, or something the owner should see (ui.c). Awake already: the idle timer starts again.
+void hal_wake(void)
+{
+    if (!disp) return;
+    lv_display_trigger_activity(disp);
+    if (!blanked) return;
+    blanked = false;
+    lv_display_enable_invalidation(disp, true);
+    hal_redraw_all();                   // the pages still hold the frame from before the blank
+    panel_power(true);
+}
+
 void hal_sleep_check(bool keep_awake)
 {
     if (blanked || g_set.sleep_min <= 0) return;
     if (keep_awake) { lv_display_trigger_activity(disp); return; }
-    if (lv_display_get_inactive_time(disp) > (uint32_t)g_set.sleep_min * 60000u) {
-        blanked = true;
-        backend_power(false);
-    }
+    if (lv_display_get_inactive_time(disp) > (uint32_t)g_set.sleep_min * 60000u) hal_blank();
 }

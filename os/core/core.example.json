@@ -84,7 +84,8 @@
     "readback": false,
     "ramp_ms": 800,
     "steps_per_s": 25,
-    "gamma": 2.2
+    "gamma": 2.2,
+    "idle_off_min": 10
   },
   "cfs": {
     "load_unload_enabled": true,

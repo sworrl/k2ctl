@@ -1067,3 +1067,31 @@ func TestPrepCancelCause(t *testing.T) {
 		t.Fatalf("error %q", e)
 	}
 }
+
+// Idle-off end to end: the light reported on by Moonraker (not set by k2core) while idle
+// starts the timer, k2core_status shows it, and after light.idle_off_min the light fades off
+// through the normal fade path.
+func TestLightIdleOff(t *testing.T) {
+	h := newHarness(t, func(c *config.Config) { c.Light.RampMS = 200 })
+	if st := h.svc.Status()["light"].(map[string]any); st["idle_off_s"] != nil {
+		t.Fatalf("light off: want no timer, got %v", st)
+	}
+	h.fm.mu.Lock()
+	h.fm.status["output_pin LED"] = map[string]any{"value": 1.0}
+	h.fm.mu.Unlock()
+	h.svc.st.Merge(map[string]any{"output_pin LED": map[string]any{"value": 1.0}})
+	h.waitFor("timer started", func() bool {
+		s, _ := h.svc.Status()["light"].(map[string]any)["idle_off_s"].(int64)
+		return s > 590 && s <= 600
+	})
+	for _, sc := range h.fm.scriptList() {
+		if strings.HasPrefix(sc, "SET_PIN") {
+			t.Fatalf("light touched before the timeout: %q", sc)
+		}
+	}
+	h.advance(10*time.Minute + time.Second)
+	h.waitFor("faded off", func() bool {
+		s := h.fm.scriptList()
+		return len(s) > 1 && s[len(s)-1] == "SET_PIN PIN=LED VALUE=0.000"
+	})
+}

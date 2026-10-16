@@ -24,10 +24,10 @@ void conf_defaults(settings_t *s)
     s->nozzle_max = 300;
     s->bed_max = 110;
     s->use_k2core = 1;
-    // stock shell helpers named in core-ui.md section 5
+    // stock shell helper named in core-ui.md section 5. screen_on_cmd and screen_off_cmd
+    // stay empty: empty means the backlight through brightness_cmd, because `screen.sh off`
+    // does not darken the panel on this kernel (section 5, "Panel power on this kernel")
     copy_str(s->brightness_cmd, sizeof s->brightness_cmd, "brightness.sh %d");
-    copy_str(s->screen_on_cmd, sizeof s->screen_on_cmd, "screen.sh on");
-    copy_str(s->screen_off_cmd, sizeof s->screen_off_cmd, "screen.sh off");
     copy_str(s->revert_cmd, sizeof s->revert_cmd, "openk2 revert");
     copy_str(s->camera, sizeof s->camera, "127.0.0.1:8000");
     copy_str(s->cam_mode, sizeof s->cam_mode, "key");
@@ -87,6 +87,10 @@ int conf_load(settings_t *s, const char *path)
     if (s->rotation != 0 && s->rotation != 90 && s->rotation != 180 && s->rotation != 270) s->rotation = 90;
     if (s->brightness < 5) s->brightness = 5;
     if (s->brightness > 100) s->brightness = 100;
+    // the old defaults, written by earlier builds; they never blanked the panel, so they
+    // mean "use the backlight" now. Anything else the owner typed is run as written.
+    if (!strcmp(s->screen_off_cmd, "screen.sh off")) s->screen_off_cmd[0] = 0;
+    if (!strcmp(s->screen_on_cmd, "screen.sh on")) s->screen_on_cmd[0] = 0;
     if (s->nozzle_max > 350) s->nozzle_max = 350;
     if (s->bed_max > 115) s->bed_max = 115;
     if (strcmp(s->cam_mode, "smooth")) copy_str(s->cam_mode, sizeof s->cam_mode, "key");  // K2 bed limit, core-ui.md section 3

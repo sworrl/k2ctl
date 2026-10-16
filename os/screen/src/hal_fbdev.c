@@ -129,9 +129,3 @@ bool backend_touch(int *x, int *y)
     *y = (int)((long)(raw_y - ay_min) * (g_panel.h - 1) / (ay_max - ay_min));
     return raw_down;
 }
-
-void backend_power(bool on)
-{
-    const char *cmd = on ? g_set.screen_on_cmd : g_set.screen_off_cmd;
-    if (cmd[0]) run_detached(cmd);
-}

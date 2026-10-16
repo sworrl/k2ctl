@@ -50,8 +50,6 @@ bool backend_touch(int *x, int *y)
     return sim_down;
 }
 
-void backend_power(bool on) { (void)on; }
-
 // The script taps in logical coordinates; turn them into panel coordinates so the same
 // inverse mapping as on the printer brings them back.
 void hal_sim_touch(int lx, int ly, bool pressed)

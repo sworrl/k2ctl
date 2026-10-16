@@ -58,11 +58,11 @@ k2core sends two agent events. Moonraker delivers them to every client as:
 
 | Event (`agent:event`) | When | `data` |
 |---|---|---|
-| `k2core:state` | print state change, prep stage change, confirm request added or removed, power-loss state change, wifi change, fault cleared. At most 2 per second. | `{"reason": "<why>", "status": <same object as k2core_status>}` |
+| `k2core:state` | print state change, prep stage change, confirm request added or removed, power-loss state change, wifi change, fault cleared, light idle-off timer started, stopped or fired. At most 2 per second. | `{"reason": "<why>", "status": <same object as k2core_status>}` |
 | `k2core:fault` | each new fault: a Klipper `keyNNN` code, a Klipper shutdown, a runout, a prep failure, a safety action | a fault record, see below |
 
 `reason` values: `print_state`, `prep`, `cfs_op`, `confirm`, `power_loss`, `fault_cleared`, `wifi`,
-`klippy`, `startup`, `job_check`.
+`klippy`, `startup`, `job_check`, `light`.
 
 ### Fault record
 
@@ -126,6 +126,7 @@ No arguments. Returns everything the screen needs that Moonraker doesn't have. M
   "chamber": {"temp_c": 31.2, "target_c": 0, "fan_target_c": 35},
   "faults": [ <active (unacknowledged) fault records> ],
   "power_loss": {"pending": false, "filename": "", "resume_supported": false},
+  "light": {"value": 1.0, "idle_off_min": 10, "idle_off_s": 512},
   "confirms": [{"id": "c-3", "action": "cancel", "from": "devsock 192.168.1.20", "expires": "..."}],
   "wifi": {"iface": "wlan0", "state": "COMPLETED", "ssid": "home", "ip": "192.168.1.50", "signal": -55},
   "system": {"hostname": "K2-3EA5", "uptime_s": 12345, "ips": ["192.168.1.50"]}
@@ -137,6 +138,10 @@ No arguments. Returns everything the screen needs that Moonraker doesn't have. M
 - `prep.stage`: `idle`, `checking`, a step name while it runs, `starting`, `done`, `failed`,
   `aborted`.
 - `steps[].state`: `pending`, `running`, `done`, `skipped`, `failed`.
+- `light.value` is `output_pin LED` as Moonraker reports it (duty 0..1, `null` until
+  reported). `light.idle_off_s` is the seconds left before the idle-off fade, `null` when no
+  timer runs (light off, printing or paused, prep running, or `light.idle_off_min` 0). A
+  `k2core:state` event with reason `light` goes out when the timer starts, stops or fires.
 - `color` is `#rrggbb` (lower case). `material_type` is the name from the box's `same_material`
   list, `""` when unknown.
 

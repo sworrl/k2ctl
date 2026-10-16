@@ -265,8 +265,8 @@ nozzle_max = 300
 bed_max = 110
 use_k2core = 1
 brightness_cmd = brightness.sh %d
-screen_on_cmd = screen.sh on
-screen_off_cmd = screen.sh off
+screen_on_cmd =       # empty: brightness_cmd with `brightness`
+screen_off_cmd =      # empty: brightness_cmd with 0
 revert_cmd = openk2 revert
 k2ctl_https =
 camera = 127.0.0.1:8000
@@ -277,7 +277,17 @@ ambient_s = 60
 view_cycle_s = 0      # model area cycles Live/Model/Camera every N s, 0 = off
 ```
 
-The screen blanks after `sleep_min` minutes. The first tap only wakes it, it never presses a button.
+The screen blanks after `sleep_min` minutes by setting the backlight to 0 (`screen.sh off` leaves
+it lit on this kernel, `docs/cleanroom/core-ui.md` section 5). It wakes at `brightness`, so a
+brightness change in Settings survives a sleep. The first tap only wakes it, it never presses a
+button. It also wakes by itself for a new k2core fault and when a print starts (or k2core's prep
+begins), completes, is cancelled or ends in an error; the idle timer then starts again. While dark
+nothing is drawn or copied to the panel, the effects clock and the camera feed stop and the model
+view does no work; state keeps updating, so the first frame after waking is current.
+
+`screen_off_cmd = screen.sh off` and `screen_on_cmd = screen.sh on`, the defaults of earlier builds,
+are read as empty (the backlight). Any other command is run as written instead of the backlight
+step, e.g. `brightness.sh 80` wakes at 80 whatever `brightness` says.
 
 ## Desktop build and screenshots
 
@@ -376,8 +386,9 @@ What to look at:
 - The bench numbers on the A7, and Klipper's behavior while the effects run.
 - The camera feed on the printer, in key and smooth mode (not run: a print was on).
 - A Creality Print file's thumbnail and header values on the Files screen.
-- `screen.sh on|off` and `brightness.sh` on the service's PATH, and touch still waking the panel
-  after `screen.sh off`.
+- Idle power-down (2026-10-16): `brightness.sh 0` darkens the panel after `sleep_min`, touch
+  still wakes it at `brightness` with nothing pressed, and a print start, finish, cancel or new
+  fault wakes it. `brightness.sh` on the service's PATH. Desktop check: `--case sleep`.
 - Nothing else drawing on fb0: `openk2 switch` has to stop `display-server` first.
 - Parsing and the first full redraw of a really big file (100 MB, 1M+ moves) on the A7, and memory
   for it (16 bytes per move, plus four 450x358 buffers for the model area views).

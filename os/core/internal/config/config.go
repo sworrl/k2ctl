@@ -150,6 +150,9 @@ type LightConfig struct {
 	RampMS    int     `json:"ramp_ms"`
 	StepsPerS float64 `json:"steps_per_s"`
 	Gamma     float64 `json:"gamma"`
+	// IdleOffMin fades the light off after this many minutes on while no print is running or
+	// paused. 0 disables.
+	IdleOffMin int `json:"idle_off_min"`
 }
 
 type SoundConfig struct {
@@ -246,7 +249,7 @@ func Default() *Config {
 			OnFault:    true,
 			OnComplete: true,
 		},
-		Light: LightConfig{Transport: "http", RampMS: 800, StepsPerS: 25, Gamma: 2.2},
+		Light: LightConfig{Transport: "http", RampMS: 800, StepsPerS: 25, Gamma: 2.2, IdleOffMin: 10},
 		CFS:   CFSConfig{LoadUnloadEnabled: true, StepTimeoutS: 300},
 		DevSock: DevSockConfig{
 			Enabled:        true,
@@ -314,6 +317,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Light.RampMS < 0 || c.Light.RampMS > 10000 || c.Light.StepsPerS < 1 || c.Light.StepsPerS > 50 || c.Light.Gamma < 1 || c.Light.Gamma > 4 {
 		return errors.New("light: ramp_ms 0..10000, steps_per_s 1..50, gamma 1..4")
+	}
+	if c.Light.IdleOffMin < 0 || c.Light.IdleOffMin > 1440 {
+		return errors.New("light.idle_off_min must be 0..1440 (0 disables)")
 	}
 	if c.Print.EndpointTimeoutS < 1 || c.Print.EndpointTimeoutS > 120 {
 		return errors.New("print.endpoint_timeout_s must be 1..120")

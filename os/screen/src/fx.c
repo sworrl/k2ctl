@@ -308,7 +308,8 @@ void fx_ring_set(lv_obj_t *box, float pct, bool active)
     roll_to(&r->roll, pct);
     if (fabsf(pct - r->target) < 0.01f) return;      // same target: let a running animation finish
     r->target = pct;
-    if (level == FX_BASIC || fabsf(pct - r->shown) < 0.05f) { ring_apply(r, pct); return; }
+    // a dark panel shows nothing, so the value jumps there instead of animating
+    if (level == FX_BASIC || hal_blanked() || fabsf(pct - r->shown) < 0.05f) { ring_apply(r, pct); return; }
     lv_anim_delete(r, ring_anim_cb);
     lv_anim_t a;
     lv_anim_init(&a);
@@ -367,7 +368,7 @@ void roll_to(roll_t *r, double v)
     r->valid = true;
     r->target = v;
     lv_anim_delete(r, roll_anim_cb);
-    if (first || level == FX_BASIC || shed >= 2) { roll_show(r, v); return; }
+    if (first || level == FX_BASIC || shed >= 2 || hal_blanked()) { roll_show(r, v); return; }
     // each step covers its share of what is left, so the label lands on the target at the end
     lv_anim_t a;
     lv_anim_init(&a);

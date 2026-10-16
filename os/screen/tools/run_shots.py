@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Starts the fake printer, runs the desktop build's screenshot walk, stops the fake. Then a
 second, short run against `fake_printer.py --done` (finished job at 100 %, k2core faults,
-SIGCONT repaint). Extra arguments go to fake_printer.py (e.g. --no-k2core)."""
+SIGCONT repaint), and a third against the plain fake for the idle power-down (`--case sleep`,
+no screenshots). Extra arguments go to fake_printer.py (e.g. --no-k2core)."""
 import subprocess, sys, time
 
 
@@ -20,5 +21,6 @@ def run(fake_args, sim_args):
 
 rc = run(sys.argv[1:], [])
 if "--no-k2core" not in sys.argv:
+    rc = run(sys.argv[1:], ["--case", "sleep"]) or rc
     rc = run(sys.argv[1:] + ["--done"], ["--case", "done"]) or rc
 sys.exit(rc)
