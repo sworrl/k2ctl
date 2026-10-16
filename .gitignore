@@ -1,5 +1,6 @@
 build/
-web/node_modules/
+web/node_modules
+web/node_modules.nosync/
 web/dist/
 tray/build/
 internal/api/dist/assets/
@@ -8,3 +9,6 @@ re/bin/
 re/lib/
 re/strings.txt
 deploy/local.env
+os/build/
+os/*/bin/
+os/*/build/

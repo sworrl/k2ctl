@@ -4,15 +4,17 @@
   <br>
   k2ctl
   <br>
-  <sub><em>a dashboard, tray app and print cost tracker for the Creality K2 and its CFS</em></sub>
+  <sub><em>a dashboard, tray app and print cost tracker for the Creality K2 and its CFS,<br>and openk2, a free-software replacement for the rest of the printer's software</em></sub>
   <br>
 </h1>
 
 <p align="center">
   <a href="#install">Install</a> &bull;
-  <a href="#screenshots">Screenshots</a> &bull;
-  <a href="#print-costs">Print costs</a> &bull;
-  <a href="#the-tray-app">Tray app</a> &bull;
+  <a href="#openk2-the-open-printer-stack">openk2</a> &bull;
+  <a href="#the-touchscreen-k2screen">Touchscreen</a> &bull;
+  <a href="#printing-from-free-slicers">Slicers</a> &bull;
+  <a href="#ai-eyes-on-the-print-k2eye">k2eye</a> &bull;
+  <a href="#the-clean-room">Clean room</a> &bull;
   <a href="#api">API</a> &bull;
   <a href="#troubleshooting">Troubleshooting</a> &bull;
   <a href="#faq">FAQ</a>
@@ -22,15 +24,20 @@
   <a href="#install"><img src="https://img.shields.io/badge/INSTALL-one%20line-2ecc71?style=for-the-badge&labelColor=1a1a2e" alt="One line install"></a>
   <a href="#lan-only"><img src="https://img.shields.io/badge/NETWORK-LAN%20ONLY-d73a49?style=for-the-badge&labelColor=1a1a2e" alt="LAN only, do not expose to the internet"></a>
   <img src="https://img.shields.io/badge/PRINTER-Creality%20K2-22d3ee?style=for-the-badge&labelColor=1a1a2e" alt="Creality K2">
+  <a href="#openk2-the-open-printer-stack"><img src="https://img.shields.io/badge/openk2-EXPERIMENTAL-f39c12?style=for-the-badge&labelColor=1a1a2e" alt="openk2 is experimental"></a>
 </p>
 
 <p align="center">
   <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+"></a>
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18"></a>
   <a href="https://threejs.org"><img src="https://img.shields.io/badge/three.js-3D%20toolpath-000000?style=flat-square&logo=threedotjs&logoColor=white" alt="three.js"></a>
+  <a href="https://lvgl.io"><img src="https://img.shields.io/badge/LVGL-9.2-343839?style=flat-square" alt="LVGL 9.2"></a>
+  <a href="https://ziglang.org"><img src="https://img.shields.io/badge/zig%20cc-0.13-F7A41D?style=flat-square&logo=zig&logoColor=white" alt="zig cc 0.13"></a>
   <a href="https://qt.io"><img src="https://img.shields.io/badge/Qt-6-41CD52?style=flat-square&logo=qt&logoColor=white" alt="Qt 6"></a>
   <a href="https://moonraker.readthedocs.io"><img src="https://img.shields.io/badge/Klipper-Moonraker-B12F35?style=flat-square" alt="Klipper and Moonraker"></a>
-  <img src="https://img.shields.io/badge/Desktop-Linux%20(apt)-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux desktop">
+  <a href="https://github.com/OrcaSlicer/OrcaSlicer"><img src="https://img.shields.io/badge/OrcaSlicer-2.4.2%20mainline-2b8a3e?style=flat-square" alt="Mainline OrcaSlicer 2.4.2"></a>
+  <a href="https://modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP-Claude%20%7C%20agy%20%7C%20local-8e44ad?style=flat-square" alt="MCP for Claude, agy and local models"></a>
+  <img src="https://img.shields.io/badge/Desktop-Linux%20%7C%20macOS-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux and macOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 license"></a>
   <img src="https://img.shields.io/badge/Creality-not%20affiliated-lightgrey?style=flat-square" alt="Not affiliated with Creality">
 </p>
@@ -39,10 +46,16 @@
 > network, a system tray app for your Linux desktop, a record of what every print cost in
 > filament and electricity, a cost estimate for files you have not printed yet, and a
 > filament catalog that knows third-party spools and what does not belong in the CFS.
+>
+> As of October 2026 this repo ALSO holds **openk2**: our own free replacements for the closed
+> Creality programs on the K2 (the touchscreen, the core daemon, the camera, the cloud link and
+> the update path), written clean-room from specs, with a one-command switch back to stock. The
+> first real print on it finished on 2026-10-16. Plus **k2eye**, which lets Claude, Antigravity
+> or a local vision model look at the printer's camera and judge the print.
 
 > **Not a Creality product.** Written for our own K2, "The Means". It talks to the
 > Klipper/Moonraker and Creality services already on the printer and does not use the
-> Creality cloud.
+> Creality cloud. openk2 cuts the cloud off entirely while it runs.
 
 <a id="lan-only"></a>
 
@@ -53,14 +66,26 @@
 > run any gcode, turn the heaters up, and watch your camera. That is fine on your home
 > network and a bad day anywhere else.
 >
-> - **Do NOT forward ports to it.** Not 8085, not 443, and not the printer's own 7125, 9999
->   or 4408 either.
+> - **Do NOT forward ports to it.** Not 8085, not 443, and not the printer's own 7125, 9999,
+>   80, 8000, 8554 or 4408 either.
 > - **Do NOT put it behind a public reverse proxy or tunnel** (Cloudflare Tunnel, ngrok and
 >   the like).
 > - **Want it while you are out?** Use a VPN back to your house (WireGuard, Tailscale, your
 >   router's built-in VPN), or just wait until you get home.
 >
 > The printer's own services have no real protection either, so the same goes for the K2 itself.
+> openk2 is a bit better here (the camera only answers private addresses, the device socket
+> refuses the dangerous commands, adb gets turned off), but it is still LAN-only software.
+
+> [!WARNING]
+> ## openk2 is EXPERIMENTAL
+>
+> The openk2 half of this repo replaces software on a machine that heats to 300 °C and moves
+> fast. It has run ONE full print on ONE printer so far (ours). It never touches Klipper, the
+> board firmware or the bootloader, and `openk2 revert` puts every stock program back, but
+> read [What is done and what is not](#what-is-done-and-what-is-not) before you switch your
+> printer over. k2ctl on its own (the dashboard, tray and costs) does NOT need openk2 and is the
+> stable part.
 
 ---
 
@@ -69,6 +94,7 @@
 <details>
 <summary>Click to expand</summary>
 
+- [What is new (October 2026)](#what-is-new-october-2026)
 - [What it does](#what-it-does)
 - [Screenshots](#screenshots)
 - [Requirements](#requirements)
@@ -76,6 +102,22 @@
 - [Using it](#using-it)
   - [The dashboard](#the-dashboard)
   - [The tray app](#the-tray-app)
+  - [The chamber light](#the-chamber-light)
+- [openk2: the open printer stack](#openk2-the-open-printer-stack)
+  - [Why](#why)
+  - [What it replaces](#what-it-replaces)
+  - [How the pieces fit](#how-the-pieces-fit)
+  - [What is done and what is not](#what-is-done-and-what-is-not)
+  - [Switching a printer over, and back](#switching-a-printer-over-and-back)
+  - [What switch does to the printer](#what-switch-does-to-the-printer)
+  - [Safety duties](#safety-duties)
+  - [k2core: the core daemon](#k2core-the-core-daemon)
+  - [k2cam: the camera](#k2cam-the-camera)
+- [The touchscreen (k2screen)](#the-touchscreen-k2screen)
+- [Printing from free slicers](#printing-from-free-slicers)
+- [The first print on the open stack](#the-first-print-on-the-open-stack)
+- [AI eyes on the print (k2eye)](#ai-eyes-on-the-print-k2eye)
+- [The clean room](#the-clean-room)
 - [Print costs](#print-costs)
 - [Pricing a file before you print it](#pricing-a-file-before-you-print-it)
 - [Configuration](#configuration)
@@ -84,6 +126,8 @@
 - [What it touches on the printer](#what-it-touches-on-the-printer)
 - [Building by hand](#building-by-hand)
 - [Troubleshooting](#troubleshooting)
+- [Known issues](#known-issues)
+- [Roadmap](#roadmap)
 - [FAQ](#faq)
 - [Credits and dependencies](#credits-and-dependencies)
 - [Contributing](#contributing)
@@ -93,21 +137,57 @@
 
 ---
 
+## What is new (October 2026)
+
+A lot landed in two days. The short list:
+
+| Date | What |
+|---|---|
+| 2026-10-15 | **k2eye**: Claude Code, Antigravity (agy) or a local vision model can see the camera and check a print over MCP or a token-gated API. A watcher can pause a print that has clearly failed. See [k2eye](#ai-eyes-on-the-print-k2eye). |
+| 2026-10-15 | **Dashboard effects levels.** The dashboard was broken on machines without a real GPU. It now picks full, lite or basic on its own, and basic draws the 3D model flat in 2D with no WebGL at all. A crash in one card no longer takes the whole page down. |
+| 2026-10-15 | **The clean-room specs.** Every closed program on the K2 written up from the outside (what it does, its ports, files, messages and timings) so free replacements can be built without anybody copying Creality's code. Six specs, all done. See [The clean room](#the-clean-room). |
+| 2026-10-15 | **Printer capture endpoint.** `GET /api/camera/capture.jpg` serves the frame the printer's own AI last took, as a JPEG. |
+| 2026-10-16 | **openk2 built:** `k2core` (core daemon), `k2screen` (touchscreen), `k2cam` (camera), the `openk2` switch/revert command, and slicer profiles for OrcaSlicer, PrusaSlicer and Cura. All built only from the specs plus public sources. See [openk2](#openk2-the-open-printer-stack). |
+| 2026-10-16 | **First live switch test.** Stock to openk2 and back, on the real printer. Every stock daemon stopped and stayed stopped, the cloud went dark, and revert put it all back. |
+| 2026-10-16 | **Chamber light fades.** The light now ramps smoothly up and down instead of snapping on and off (`/api/light` takes a level and a fade time). |
+| 2026-10-16 | **First print on the open stack.** A dual SSD 5.25" bay adapter in green PETG, sliced by mainline OrcaSlicer 2.4.2, started by k2core, 116 minutes, finished clean, $1.16. See [The first print](#the-first-print-on-the-open-stack). |
+| 2026-10-16 | **Touchscreen at 50 to 58 FPS on the printer** with every effect on, 16 to 44 % of one core, no stalls. The goal was 45+. See [k2screen](#the-touchscreen-k2screen). |
+
+---
+
 ## What it does
 
-| Part | What you get |
-|---|---|
-| **Dashboard** | Live camera, the current job with a progress ring and finish time, temperature histograms, pause/resume/cancel, fans, chamber climate, a 3D view of the sliced toolpath that follows the nozzle, the CFS bays, and the raw sensors. Works on a phone. |
-| **Print library** | Every job the printer has run, with its thumbnail, grams per material, kWh, and what it cost. Filled in from the printer's history the first time k2ctl starts, then kept up as you print. |
-| **Tray app** | Status at a glance, job controls, filament bay swaps, fans, a webcam window, a sensors window, and a cost estimator for `.gcode` and `.3mf` files. |
-| **Filament catalog** | 140 profiles, Creality's and third-party, with the right temperatures and pressure advance, rainbow spools, and a warning before you load TPU or wet PVA into the CFS. |
-| **JSON API** | Everything the dashboard and tray do, for your own scripts. See [API](#api). |
+| Part | Runs on | What you get |
+|---|---|---|
+| **Dashboard** | printer | Live camera, the current job with a progress ring and finish time, temperature histograms, pause/resume/cancel, fans, chamber climate, a 3D view of the sliced toolpath that follows the nozzle, the CFS bays, and the raw sensors. Works on a phone, and on old or GPU-less machines in its basic level. |
+| **Print library** | printer | Every job the printer has run, with its thumbnail, grams per material, kWh, and what it cost. Filled in from the printer's history the first time k2ctl starts, then kept up as you print. |
+| **Tray app** | Linux desktop | Status at a glance, job controls, filament bay swaps, fans, a webcam window, a sensors window, and a cost estimator for `.gcode` and `.3mf` files. |
+| **Filament catalog** | printer | 140 profiles, Creality's and third-party, with the right temperatures and pressure advance, rainbow spools, and a warning before you load TPU or wet PVA into the CFS. |
+| **Chamber light fades** | printer | Smooth on/off ramps with an even-looking brightness curve, from the dashboard, tray, touchscreen or API. |
+| **AI eyes (k2eye)** | your computer | Lets Claude, Antigravity (agy), or a local vision model see the camera and judge the print, over MCP or a token-gated API. Can watch a print and pause it when it fails. See [docs/vision.md](docs/vision.md). |
+| **openk2** (experimental) | printer | Free replacements for Creality's closed touchscreen, core daemon, camera streamer and cloud link, with a one-command switch to it and back. See [openk2](#openk2-the-open-printer-stack). |
+| **Slicer profiles** | your computer | Print from mainline OrcaSlicer, PrusaSlicer or Cura straight to the K2 over Moonraker, CFS colors included. See [Printing from free slicers](#printing-from-free-slicers). |
+| **Clean-room specs** | docs | What every closed program on the K2 does, written down from the outside. See [docs/cleanroom/](docs/cleanroom/). |
+| **JSON API** | printer | Everything the dashboard and tray do, for your own scripts. See [API](#api). |
 
 ---
 
 ## Screenshots
 
 <div align="center">
+
+**openk2's touchscreen, grabbed straight off the printer's framebuffer right after the first open-stack print finished.**
+The model area shows the finished part, with Live / Model / Cam to swap between the live toolpath, the turning model and the camera:
+
+<img src="docs/screenshots/openk2/k2screen-home-on-printer.png" width="640" alt="k2screen home on the real printer: finished dual SSD adapter toolpath, job card, temperatures, controls">
+
+**The same print on the plate, through the camera via k2cam:**
+
+<img src="docs/screenshots/openk2/first-print-green-petg.jpg" width="640" alt="Green PETG dual SSD 5.25 inch adapter on the K2 bed">
+
+**The touchscreen's Files tab on the printer, with the cost estimate from k2ctl's print library** (the long-name overlap is a known bug):
+
+<img src="docs/screenshots/openk2/k2screen-files-on-printer.png" width="640" alt="k2screen files tab with cost estimate">
 
 **The dashboard on a phone, and the 3D toolpath view and CFS bays on a desktop:**
 
@@ -121,6 +201,10 @@
     </td>
   </tr>
 </table>
+
+**The dashboard's basic level on a machine with no WebGL.** The model is drawn flat in 2D (iso or top) and still follows the print:
+
+<img src="docs/screenshots/dashboard-basic-tier.png" alt="Dashboard basic level: flat iso view of the toolpath mid-print">
 
 **The print library, with what each job cost:**
 
@@ -136,21 +220,40 @@
 
 <img src="docs/screenshots/tray-cost.png" width="520" alt="Tray print cost estimator">
 
+**A camera frame pulled by k2eye, the way Claude or a local model sees the printer:**
+
+<img src="docs/screenshots/openk2/k2eye-camera.jpg" width="640" alt="K2 chamber camera frame pulled by k2eye">
+
 </div>
+
+Every touchscreen screen (rendered by the desktop build with fake printer data) is in
+[`os/screen/shots/`](os/screen/shots/): home with the live, model and camera views, files,
+temps, move, CFS and its profile picker, fans, costs and a job's detail, the k2ctl screen with
+its QR code, and settings.
 
 ---
 
 ## Requirements
 
+**For k2ctl (dashboard, library, tray):**
+
 - **A Creality K2** (model code F021) with the root account turned on. Built and tested on the
   K2 only. The K2 Pro and K2 Plus run the same software stack but are untested.
 - **A Linux desktop that uses apt** (Ubuntu, KDE neon, Debian, Mint and the like) for the
-  installer and the tray app. Other distros work if you install the build packages yourself.
+  one-line installer and the tray app. Other distros work if you install the build packages
+  yourself. On a Mac, everything but the tray app works (see [Building by hand](#building-by-hand)).
 - **Both on the same home network.**
 - For `.3mf` files in the cost estimator: **Creality Print** installed on the desktop
   (`/usr/bin/CrealityPrint` by default).
 
 The dashboard itself works in any modern browser, on any device on your network.
+
+**For k2eye:** a Mac or Linux box, Go to build it, and ffmpeg for live frames. An API key for
+Claude or Gemini, or a local model server (Ollama and friends), for the judging.
+
+**For openk2:** everything above, plus SSH as root with a key on the printer, and the toolchains
+in [Building by hand](#building-by-hand) (Go, and zig for the touchscreen). And the patience to
+read the warnings.
 
 ---
 
@@ -198,6 +301,12 @@ less ~/k2ctl/install.sh
 
 **Update:** run the same install line again. It pulls, rebuilds and redeploys.
 
+**k2eye** installs separately, on the computer you run Claude or agy on: `make eye-install`.
+See [k2eye](#ai-eyes-on-the-print-k2eye).
+
+**openk2** is NOT installed by the installer, on purpose. See
+[Switching a printer over](#switching-a-printer-over-and-back).
+
 > [!WARNING]
 > Keep it on your LAN. No port forwards, no public tunnels. VPN home if you want it while
 > you are out. See [the warning at the top](#lan-only).
@@ -213,15 +322,29 @@ Open `http://<printer-ip>:8085`. Top to bottom:
 | Section | What it shows |
 |---|---|
 | Header | Printer name, state, progress, and whether Moonraker, the device socket and the live feed are connected |
-| Camera | The K2's camera over WebRTC, with a fullscreen button |
+| Camera | The K2's camera over WebRTC, with a fullscreen button. Works the same with the stock camera or k2cam |
 | Job | Progress ring, time left, finish time, elapsed, layer, speed and flow |
 | Temperatures | Nozzle, bed and chamber with the last 10 minutes as a histogram, fans, CFS temperature and humidity |
-| Controls | Pause, resume, cancel (asks first), chamber light |
-| Model | The sliced toolpath in 3D, colored by filament or by feature, with the nozzle following the print live |
+| Controls | Pause, resume, cancel (asks first), chamber light (fades) |
+| Model | The sliced toolpath in 3D, colored by filament or by feature, with the nozzle following the print live. If the printer reports layer 0 mid-print (it does for Moonraker-started jobs), the layer is worked out from the progress instead |
 | Chamber and fans | Exhaust fan threshold, part/aux/case fans, the recommended fan settings for the loaded filament |
 | Filament | The CFS bays and the external spool. Click a bay to set what is in it |
 | Print library | Every job with its cost. See [Print costs](#print-costs) |
 | Sensors | Every raw sensor Klipper and the device socket report |
+
+**Effects level.** The dashboard checks what your browser can handle and picks one of three levels.
+The footer has a picker to override it, remembered per browser (or add `?fx=full`, `?fx=lite`,
+`?fx=basic` to the URL; `?fx=auto` goes back to the guess).
+
+| Level | Picked when | You get |
+|---|---|---|
+| full | A real GPU | Everything: bloom and glow on the model, particles, card tilt, spotlight |
+| lite | A small device (2 cores or 2 GB), or reduced motion is on | Plain 3D model, a thin particle field, no blur or tilt |
+| basic | No WebGL, or only a software renderer (SwiftShader, llvmpipe and the like) | The model drawn flat (iso or top view) in 2D, no particles or animation |
+
+Each card has its own error boundary now, so if one card hits a bug it shows a small "this card
+failed" box with a retry, and the rest of the page keeps working. Before this, one WebGL failure
+blanked the whole dashboard.
 
 ### The tray app
 
@@ -240,13 +363,533 @@ The menu shows the printer state and the current job, then:
 - **Estimate print cost…:** see [Pricing a file before you print it](#pricing-a-file-before-you-print-it)
 - **Open dashboard**, **Settings…** (backend URL, poll rate), **Quit**
 
+### The chamber light
+
+The K2's chamber light is a PWM pin in Klipper (`output_pin LED`). Stock firmware only ever
+snaps it fully on or off. k2ctl now fades it:
+
+- `POST /api/light` with `{"on": true}` fades up over 800 ms. `{"on": false}` fades down.
+- `"level"` (0 to 1) sets the brightness when on. `"ramp_ms"` sets the fade time; 0 switches at once.
+- The brightness follows a 2.2 gamma curve with smoothstep easing, so the fade looks even to
+  the eye instead of jumping at the dark end.
+- A new request cancels a fade that is still running and starts from wherever the light is.
+- The steps go to Klipper as `SET_PIN` over Moonraker's HTTP API. We measured the step timing
+  on the printer and it is smooth.
+
+```bash
+curl -s -X POST http://<printer-ip>:8085/api/light -d '{"on":true,"level":0.6,"ramp_ms":1500}'
+```
+
+The dashboard, the tray and the openk2 touchscreen all use the same endpoint, so they all fade.
+
+---
+
+## openk2: the open printer stack
+
+openk2 lives in [`os/`](os/). It is five parts that together replace everything Creality runs on
+the K2 outside of Klipper:
+
+| Dir | Binary | Replaces | Language | Size |
+|---|---|---|---|---|
+| [`os/core/`](os/core/) | `k2core` | master-server, web-server, app-server, upgrade-server, wifi-server, device_manager, log_main, audio-server, Monitor | Go, static ARMv7 | 6.8 MB |
+| [`os/screen/`](os/screen/) | `k2screen` | display-server (the touchscreen) | C, LVGL 9.2, static ARMv7 via zig cc | 0.9 MB |
+| [`os/media/`](os/media/) | `k2cam` | cam_app, webrtc_local, the cloud webrtc streamer, the stock timelapse | Go (pion WebRTC, gortsplib) | 10.2 MB |
+| [`os/slicer/`](os/slicer/) | profiles + `check_gcode.py` | (new) printing from free slicers | OrcaSlicer/PrusaSlicer/Cura configs, Python | |
+| [`os/system/`](os/system/) | `openk2` | the init scripts, Monitor, the cloud, adb, NTP setup | POSIX sh (busybox ash) | 48 KB |
+
+### Why
+
+The K2 runs Klipper, which is open source. Almost everything around Klipper is not:
+
+- The touchscreen, the core daemon that starts prints and handles faults, the camera streamer,
+  the cloud link, the update tool and the watchdog are all closed Creality binaries.
+- Creality's own GPL repo for the K2 ships some Klipper modules (CFS, motors, probing, RS-485)
+  only as compiled `.so` files inside a GPL-3.0 project. Their answer to GPL source requests was
+  that they can only provide compiled files. Links in [the clean room](#the-clean-room).
+- The stock software phones home (cloud MQTT, AI photo uploads), leaves adb open to the whole
+  network, and leaks camera sessions.
+
+The goal is a K2 that runs on free software we control, with as little risk as possible, and
+that prints from ANY free slicer, mainline OrcaSlicer first.
+
+### What it replaces
+
+| Stock program | What it does on stock | openk2 replacement |
+|---|---|---|
+| master-server | Print start sequence, CFS setup, fault handling, safety timers | k2core |
+| display-server | The touchscreen UI | k2screen |
+| web-server | Device socket on 9999, HTTP on 80 for Creality Print, HTTPS 8443 | k2core device-socket compat (9999 and 80), LAN only, dangerous commands refused |
+| app-server, upgrade-server, device_manager, log_main | Cloud link, OTA, device registration, log upload | gone (no cloud). Local updates only, off by default |
+| wifi-server | Wi-Fi setup | k2core `k2core_wifi_*` methods; the existing `wpa_supplicant` and `udhcpc` keep running |
+| audio-server | Beeps | k2core `k2core_beep` |
+| Monitor | Watchdog that restarts the above | procd respawn |
+| cam_app, webrtc_local, webrtc (cloud) | Camera capture and streaming | k2cam |
+| ai_capture, ai_engine, detection | First-layer and spaghetti checks, photo upload to the cloud | k2eye on your own computer, with your own choice of model |
+
+**What openk2 does NOT touch:** Klipper and its closed modules, Moonraker, nginx/Fluidd, the
+bootloader, the kernel, and the board firmware in the MCUs, motor drivers and CFS. Those stay
+exactly as Creality shipped them. Klipper is never restarted by anything here.
+
+### How the pieces fit
+
+```
+ OrcaSlicer / PrusaSlicer / Cura / Fluidd / k2ctl / Creality Print (optional)
+        |  HTTP + WS                          | device socket compat (9999, 80)
+        v                                     v
+   Moonraker :7125  <---- agent client ----  k2core  ----> /tmp/klippy_uds (only if Moonraker is down)
+        |                                     ^
+        v                                     |  Moonraker JSON-RPC as a normal client
+   Klipper (stock, closed modules kept)     k2screen (/dev/fb0 + touch)  ---> k2ctl :8085 (CFS, fans, light, costs)
+                                              |
+                                              v
+   k2cam: /dev/video0 (H.264 from the camera itself) -> WebRTC :8000, WHEP, RTSP :8554,
+          snapshot JPEG, per-layer timelapse, the touchscreen's camera feed
+```
+
+- **k2core** connects to Moonraker as an agent. Moonraker's methods work through it, and k2core
+  serves its own `k2core_*` methods to the screen and anybody else. The stock K2 Moonraker does
+  not have `register_remote_method`, so k2core treats that as optional and serves its methods
+  through `server.extensions.request` instead.
+- **k2screen** talks only to Moonraker (state, files, gcode, k2core's methods) and to k2ctl on
+  localhost (CFS bays, fans, light, costs, k2ctl's settings). No private IPC, no shared memory,
+  no cloud.
+- **k2cam** reads H.264 straight from the camera (the camera encodes it; the printer never
+  re-encodes video) and fans it out to everything that wants it.
+- **openk2** stops the stock programs, keeps them stopped, blocks the cloud, and starts ours
+  under procd. `openk2 revert` does the exact opposite.
+- **k2ctl** keeps running in both modes. Its device-socket features (CFS, device state) work
+  under openk2 through k2core's compat socket.
+
+Everything installs under `/mnt/UDISK/openk2/`, which survives firmware updates.
+
+### What is done and what is not
+
+Honest status as of 2026-10-16:
+
+| Thing | State |
+|---|---|
+| Specs for every closed program | Done, all six |
+| k2core, k2screen, k2cam, openk2, slicer profiles | Built, unit and integration tested off the printer |
+| `openk2 switch` and `revert` on the real printer | Tested both ways. All 14 stock daemons stopped and stayed stopped, Klipper and Moonraker never restarted, revert restored every daemon, port and file |
+| A full print on openk2 | Done once: single color, 116 min, mainline OrcaSlicer, finished clean |
+| Touchscreen on the printer | Running, upright, touch working, 50 to 58 FPS with all effects |
+| Camera on the printer | Running: WebRTC, snapshot, the screen's camera view |
+| Cloud blocked | Yes: hosts, nsswitch and unreachable routes, checked on the printer |
+| adb turned off | Yes, while switched |
+| Multi-color (CFS color changes) print on openk2 | NOT tested yet. Next on the list |
+| CFS load and unload from the screen | Built, integration tested, NOT tested on the printer yet. Needs someone watching |
+| Pause and resume on openk2 | Not tested on the printer yet |
+| Power-loss resume | Deliberately OFF. k2core tells you a print has to be restarted until we verify it |
+| Klipper's closed modules (CFS, motors, probing) | Not replaced. Later, in shadow mode beside the stock ones, switched only after real comparisons |
+| Board firmware | Out of scope |
+
+### Switching a printer over, and back
+
+Read the warnings first. Then, from this repo on a Mac or Linux box with an SSH key on the
+printer:
+
+```bash
+# 1. build the three binaries for the printer (see Building by hand)
+make -C os/core arm && make -C os/screen arm && make -C os/media arm
+
+# 2. make a bundle. deploy.sh picks up the ARM builds in os/core/bin, os/screen/build
+#    and os/media/build (or os/build), plus the openk2 scripts and Klipper includes
+bash os/system/deploy.sh --bundle-only os/build/bundle
+
+# 3. copy it over and install (changes nothing stock, does not switch)
+bash os/system/deploy.sh --bundle os/build/bundle <printer-ip>
+
+# 4. look before you leap
+ssh root@<printer-ip> 'openk2 status'
+
+# 5. switch (refused while a print is running or paused)
+ssh root@<printer-ip> 'openk2 switch'
+
+# back to stock, any time the printer is not printing
+ssh root@<printer-ip> 'openk2 revert'
+```
+
+| Command | Does |
+|---|---|
+| `openk2 install [BUNDLE]` | Copies the binaries and configs to `/mnt/UDISK/openk2/`, adds `/etc/init.d/openk2` (not enabled) and `/usr/sbin/openk2`. Changes nothing stock. If already switched, restarts our daemons on the new files |
+| `openk2 switch` | Stops the stock userland and its autostart, blocks the cloud, sets NTP, starts ours |
+| `openk2 revert` | The exact opposite of `switch`. Back to stock |
+| `openk2 status` | Mode, print state, our daemons, stock autostart and processes, Monitor, hosts block, routes, adb, NTP, Klipper/Moonraker/k2ctl pids |
+| `openk2 uninstall` | Reverts if switched, then removes openk2 (the log stays) |
+| `openk2 klipper-check` | Read only. Says which optional Klipper includes are free to enable |
+| `openk2 klipper-enable NAME` / `klipper-disable NAME` | Optional Klipper includes. Take effect at the next power cycle, never a Klipper restart |
+
+Every step checks before it acts, so running a command twice is safe. `switch` and `revert`
+ignore SIGHUP, so a dropped SSH session doesn't leave them halfway, and a lock stops two runs at
+once. Logs: `/mnt/UDISK/openk2/log/openk2.log` and `logread -e openk2`. The full write-up is
+[os/system/README.md](os/system/README.md).
+
+**Swapping one binary while switched** (what we do while developing): copy it to
+`/mnt/UDISK/openk2/bin/<name>.new`, `mv` it over the old one, and kill the running one. procd
+starts the new one in about 5 seconds. k2core's log is `/mnt/UDISK/openk2/logs/k2core.log`.
+
+### What switch does to the printer
+
+1. **Checks:** root, installed, k2core present, Moonraker says the printer is idle (standby,
+   complete, cancelled or error). Writes down which stock init scripts were enabled, so revert
+   turns exactly those back on.
+2. **Autostart off** for `app`, `webrtc`, `device_manager`, `refresh_device_status`, `adbd`.
+3. **Stock userland stopped, watchdog first.** Monitor restarts anything it can't find within
+   about 12.5 s, and the daemons it restarts run outside procd, so it has to go first. Then every
+   stock daemon is stopped by its exact binary path (never a substring match, so your editor
+   with one of those paths open is never hit).
+4. **Proving it sticks.** It waits 15 s and looks again. Anything that came back is stopped once
+   more. If it comes back a second time, switch stops and tells you to revert.
+5. **No cloud.** A marked block in `/etc/hosts` sends every cloud host to `0.0.0.0`,
+   `/etc/nsswitch.conf` gets `hosts: files dns` (without it the hosts file is never read on this
+   image), and `unreachable` routes go in for the AI upload host and the cloud MQTT broker. The
+   K2 image has no firewall at all (no iptables, no nft), so those are the layers that count.
+   Routes are put back at every boot.
+6. **adbd off.** It listens on `0.0.0.0:5037` on stock, i.e. your whole network.
+7. **NTP** set to the servers in `openk2.conf`.
+8. **Camera** handed to k2cam, with a hotplug guard so the stock `auto_uvc.sh` can't grab the
+   camera back on a USB event.
+9. **Wi-Fi** stays up: `wpa_supplicant` and `udhcpc` keep running.
+
+### Safety duties
+
+The stock master-server does a few safety jobs that Klipper doesn't. k2core takes over every one
+of them before `switch` is allowed. The full table with tests is
+[os/core/SAFETY.md](os/core/SAFETY.md). The ones that matter most:
+
+| Duty | Who covers it under openk2 |
+|---|---|
+| Heater runaway, hotend fan, chamber fan | Klipper, unchanged |
+| Heaters off after a cancel or error | k2core, 60 s after, if nothing restarted |
+| Idle heater timeout | k2core, 30 min. This is the ONLY idle heater-off on the printer: Klipper's `idle_timeout` is set to 99999999 s on stock |
+| Heaters while paused (new) | k2core turns them off after 60 min paused |
+| Filament runout | Klipper pauses. k2core only reports a confirmed runout mid-file (not during `END_PRINT`'s cut and retract) |
+| CFS jams, empty slot, RFID errors | Klipper's box module pauses. k2core reads the error codes, shows a readable message, beeps, and pauses itself if Klipper didn't within 10 s |
+| Homing and Z reference before a print | `START_PRINT` does it. k2core refuses any file that moves before `START_PRINT` or `G28`, and pauses a Moonraker job that would |
+| Gcode compatibility | k2core checks model, nozzle, max Z 270 mm, temperature limits, tools versus CFS slots, material types |
+| Power-loss resume | Prompt yes, resume no, until verified |
+| Reboot or update during a print | Refused |
+| If Moonraker dies | k2core keeps the safety duties going over Klipper's own socket |
+| If k2core dies | Klipper keeps printing with its own protection; procd restarts k2core in seconds |
+
+### k2core: the core daemon
+
+[os/core/](os/core/) has the [API](os/core/API.md), [design notes](os/core/DESIGN.md),
+[safety table](os/core/SAFETY.md) and [build notes](os/core/BUILD.md).
+
+| Method | What it does |
+|---|---|
+| `k2core_status` | Everything the screen needs that Moonraker doesn't have: CFS bays, chamber, Wi-Fi, system, current faults, print prep stage |
+| `k2core_print_start {filename, slot_map?, skip?}` | The stock-equivalent print start: checks, CFS enable, tool-to-slot mapping, conflict check, light, then the print |
+| `k2core_print_check`, `k2core_print_cancel` | Dry-run the checks; cancel a prep |
+| `k2core_cfs_map`, `k2core_cfs_set`, `k2core_cfs_action` | Stored slot map; set a bay's material and color; load, unload, re-read a tag, clear an error |
+| `k2core_fault_list`, `k2core_fault_clear` | Fault history (200 records, kept across restarts) |
+| `k2core_power_loss` | See or discard a pending power-loss record |
+| `k2core_light`, `k2core_beep` | Light fade, beeps |
+| `k2core_wifi_*`, `k2core_system_*` | Wi-Fi, reboot, logs, update from a local file (off by default) |
+
+Events go out as `k2core:fault` and `k2core:state`.
+
+**Slot maps.** `"slot_map": {"T0": "T1B"}` means "the file's first tool prints from box 1, slot
+B". Tools not listed map to themselves. Without a map, the one stored with `k2core_cfs_map` is
+used, then identity. Under the hood that is `BOX_MODIFY_TN`. Loads are the `BOX_LOAD_MATERIAL_*`
+steps with `TNN=`, unload is `BOX_QUIT_MATERIAL`, and setting a bay's material maps to
+`BOX_MODIFY_TN_DATA`.
+
+**Device-socket compat** is ON by default, LAN only, on 9999 and 80. It answers enough of the
+stock JSON WebSocket that k2ctl's device features keep working (tested on the printer), and
+Creality Print's LAN features should too (not tested yet). It never
+serves key or cert files, never mints tokens, and refuses gcode, config writes, restarts,
+resets and upgrades. Pause and cancel need a confirm on the screen. `boxsInfo` lists only the
+CFS units actually connected.
+
+### k2cam: the camera
+
+[os/media/README.md](os/media/README.md) has all of it. Port 8000 unless noted:
+
+| Endpoint | What |
+|---|---|
+| `POST /call/webrtc_local` | The stock WebRTC signaling, same format, so k2ctl's camera and Creality Print just work |
+| `POST /whep` | WebRTC with plain SDP (WHEP) for OBS, go2rtc, Home Assistant |
+| `rtsp://<printer>:8554/live` | RTSP, TCP or UDP |
+| `GET /snapshot.jpg` | JPEG of the newest keyframe, via the printer's own ffmpeg, about 0.7 s |
+| `GET /snapshot.h264`, `/stream.h264` | One keyframe, or the live stream, as raw H.264 |
+| `GET /timelapse`, `/timelapse/files/<name>.mp4` | Per-layer timelapse (one keyframe a layer, MP4 at the end, no re-encode) |
+| `GET /screen/stream` | The touchscreen's camera feed: scaled BGRA frames, localhost only. 1 fps keyframes by default (about 11 % of a core); `smooth` mode is opt-in and capped at 40 % |
+| `GET /status` | Camera state, fps, sessions, readers, timelapse, open files |
+
+Fixes over stock: every WebRTC session is freed (stock leaks about 80 UDP sockets), offers with
+only `.local` candidates still connect, the H.264 profile is reported honestly, and only private
+addresses can connect by default (stock took anyone). No STUN, no TURN, no outbound connections
+except Moonraker on localhost.
+
+> [!IMPORTANT]
+> Never install `k2cam-m5001.cfg`. M5001 already exists in a stock Klipper module on the K2 and
+> the include would clash. `openk2 klipper-check` tells you this too.
+
+---
+
+## The touchscreen (k2screen)
+
+k2screen replaces Creality's touchscreen app. It is C on LVGL 9.2, drawn straight to the 480x800
+panel's framebuffer with evdev touch, one static ARMv7 binary of about 900 KB. The stock layout
+was the starting point, then it went its own way. Full docs: [os/screen/README.md](os/screen/README.md).
+
+<p align="center">
+  <img src="docs/screenshots/openk2/k2screen-home-on-printer.png" width="560" alt="k2screen home on the printer">
+</p>
+
+| Screen | What it does |
+|---|---|
+| Home | Status bar, job card with a glowing progress ring, time left, layer and speed, nozzle/bed/chamber temps (numbers roll to new values), quick buttons, and the model area |
+| Model area: **Live** | The job's gcode as a toolpath, iso or top view. Finished moves in the filament colors, the rest as a faint ghost, new moves go on bright and fade into their color, and the printhead is a pulsing marker at its real position |
+| Model area: **Model** | The whole finished toolpath, turning slowly, or dragged by hand |
+| Model area: **Cam** | The chamber camera from k2cam |
+| Files | Gcode files newest first, thumbnails, time and weight, a cost estimate from k2ctl, Preview and Print (the confirm shows the estimate). Reads Creality Print's gcode headers too |
+| Temps | Nozzle and bed targets, presets, cool down |
+| Move | Home, jog 0.1/1/10/50 mm, motors off, emergency stop |
+| CFS | Every bay with color, type, percent left and which one feeds. Tap a bay to set its profile, re-read its tag or clear its error |
+| Fans | Part, aux and chamber exhaust sliders, light, the recommended fans for the loaded filament |
+| Costs | Every past print with filament and electricity cost, totals, failed prints, per-job detail |
+| k2ctl | k2ctl's address with a QR code for your phone, its HTTPS name, whether it's up, its version, and k2ctl's own settings |
+| Settings | Rotation, brightness, screen-off time, touch fixes, effects level, camera mode, FPS overlay, and "Back to the stock screen" (runs `openk2 revert` after a confirm, refused while printing) |
+
+Tap the model area (or the Live / Model / Cam tabs) to switch views, or swipe. Settings can cycle
+the views on a timer.
+
+**The panel is mounted sideways.** The framebuffer is 480x800 portrait; k2screen draws an 800x480
+landscape UI and rotates it 90° on the way out. 90 is correct on our printer (checked by eye on
+the real panel); 270 is upside down. [`panel-raw-rot90.png`](os/screen/shots/panel-raw-rot90.png)
+shows what actually lands in `/dev/fb0`.
+
+### Flashy without lagging the printer
+
+The K2 has two Cortex-A7 cores, and Klipper's host process shares them and is timing-critical. The
+goal was "as graphically forward as it can be without lagging the system, 45+ FPS". How it gets there:
+
+- **Only changed areas are drawn and copied.** LVGL renders into one buffer, the changed areas are
+  rotated with hand-written NEON into the hidden page of a double-buffered framebuffer, which is
+  then flipped in on vsync.
+- **Nothing redraws when nothing changes.** An untouched screen costs about 0.5 % of one core.
+- **Heavy work runs at a lower priority.** k2screen runs at nice 5; gcode parsing, full toolpath
+  redraws, orbit frames, thumbnails and the camera run in threads at nice 10.
+- **The live toolpath is drawn incrementally.** Only the newest moves are painted each frame. The
+  full redraw (about 0.6 s of CPU for 163k moves) happens only on load or a view change.
+- **The orbit view throttles itself** to stay under about 30 % of a core whatever the file size.
+- **A load governor** watches the frame rate 4 times a second while anything animates. Two slow
+  windows in a row shed the most expensive extras, two more shed the rest, and calm brings them
+  back one at a time. It never rebuilds the screen, it only shows or hides effect objects.
+- **Effects levels** full, lite and basic, like the dashboard. Ambient effects (particles, stripe
+  sweep, ring orbit, marker pulse) run for 60 s after a touch or print state change, then the
+  screen goes still.
+
+**Bench on the real printer, round 3, full effects (2026-10-16):**
+
+| Phase | Average FPS | CPU (one core) |
+|---|---|---|
+| Every phase (ambient, live toolpath, numbers, transitions, ripples, orbit, camera key and smooth, everything at once) | 50 to 58 | 16 to 44 % |
+| Worst single second | 37.5, in "everything at once", where the governor shed the first set of extras as designed | |
+| Stalls over 100 ms | 0 | |
+| Klipper during the bench | about 14 %, unchanged | |
+
+Round 1 had transitions at 30 FPS and "everything" at 34. Round 2 found a 1-second freeze when the
+governor rebuilt the screen. Both are fixed: screen changes are now an instant swap with a 200 ms
+cyan sweep, and the governor never rebuilds anything. To run the bench yourself, see
+"Measuring on the printer" in [os/screen/README.md](os/screen/README.md).
+
+---
+
+## Printing from free slicers
+
+[os/slicer/](os/slicer/) has profiles that print to the K2 and its CFS over Moonraker (port 7125),
+using the stock `START_PRINT` / `END_PRINT` macros and plain `T0`..`T3` tool changes. They work on
+stock firmware AND on openk2. Nothing on the printer changes.
+
+| Path | What it is |
+|---|---|
+| `orca/user/` | Two OrcaSlicer user presets (printer + process) that work today on a stock OrcaSlicer 2.4.x. Start here |
+| `orca/upstream/` | The same as a system profile for mainline OrcaSlicer (0.2/0.4/0.6/0.8 nozzles, 21 processes, the 50 stock K2 filaments), with a patch and PR notes. Not submitted yet |
+| `prusaslicer/Creality_K2_Moonraker.ini` | PrusaSlicer bundle: printer, a process, PLA/PETG/ABS |
+| `cura/` | Cura machine definition plus one extruder per CFS slot |
+| `check_gcode.py` | Checks a sliced file has what the printer needs. Python 3, stdlib only |
+
+**OrcaSlicer, quick version:**
+
+1. Add the stock Creality K2 printer once (Printer > Add > Creality > K2, 0.4 nozzle). The user
+   presets inherit from it.
+2. File > Import > Import Configs, and pick both files in `os/slicer/orca/user/`.
+3. Pick "K2 Moonraker 0.4 (user)". Under its network settings: host type Octo/Klipper (or
+   "Moonraker (Klipper)" in 2.4.2), hostname `<printer-ip>:7125`, no API key.
+4. Slice, then "Upload and Print".
+
+What the gcode looks like: `START_PRINT` with the first-layer temps, one `Tn` per real color change
+(the CFS cuts, unloads, loads and flushes into the chute by itself, so NO wipe tower and no
+ramming), `END_PRINT`, PNG thumbnails Moonraker and Fluidd show, and the footer keys the firmware
+reads for flush volumes. No `M73`/`M117`/`RESPOND`, since the K2 has no display_status and they only
+make "Unknown command" noise.
+
+The printer preset starts with `MATERIAL_CHECK CANCEL=1`, our material guard macro. Delete that
+line if your printer doesn't have it.
+
+**Slicing from the command line** (what we did for the first print) has two gotchas we hit on
+mainline OrcaSlicer 2.4.2:
+
+- The CLI fails SILENTLY on inherited presets. Flatten the printer, process and filament presets
+  into full JSON first, and keep the stock printer name in the flattened printer preset.
+- The stock K2 profile in mainline Orca has `retraction_distances_when_cut` at 30, which is outside
+  Orca's own allowed range of 10 to 18. Set it inside the range in your flattened preset. This is
+  an upstream bug and the fix is going into our Orca contribution.
+
+**Which slot prints what:** a job started from Orca or Fluidd runs as a plain Moonraker job, and k2core
+watches it (it pauses one that would move before homing). To pick physical CFS slots, start it from
+the touchscreen, set a stored map with `k2core_cfs_map`, or call `k2core_print_start` with a
+`slot_map`.
+
+---
+
+## The first print on the open stack
+
+<p align="center">
+  <img src="docs/screenshots/openk2/first-print-green-petg.jpg" width="560" alt="The first open-stack print on the bed">
+</p>
+
+| | |
+|---|---|
+| Date | 2026-10-16 |
+| Part | Dual 2.5" SSD to 5.25" bay adapter, v2 with real screw holes (from our drive bay adapter set) |
+| Material | Green PETG, CFS box 1 slot B |
+| Slicer | Mainline OrcaSlicer 2.4.2, command line, flattened presets |
+| Started by | `k2core_print_start` with `slot_map {"T0": "T1B"}` |
+| Software on the printer | openk2: k2core, k2screen, k2cam, no stock userland, no cloud. Klipper and Moonraker stock |
+| Time | 116 min |
+| Result | Completed. No Klipper errors |
+| Cost | $1.16 in k2ctl's print library |
+
+What it turned up, all fixed and deployed since:
+
+- k2core's first prep attempt timed out waiting on the stock power-loss endpoint, which doesn't
+  answer when nothing is pending. Every endpoint call now has a 10 s timeout, and the power-loss
+  step is skipped when `power_loss` is 0.
+- The `END_PRINT` filament cut empties the toolhead sensor, and k2core reported that as a runout.
+  It now only reports a runout mid-file and not during `END_PRINT`. (The old false alarm from that
+  print still sits in the fault history until it's cleared, see [Known issues](#known-issues).)
+
+---
+
+## AI eyes on the print (k2eye)
+
+`k2eye` runs on your computer (not the printer) and gives AI agents a secure way to look through the
+K2's camera. Full docs, security model and the clean-room notes on the stock AI are in
+[docs/vision.md](docs/vision.md).
+
+```bash
+make eye-install    # build, run at login, register with claude and agy
+```
+
+Then ask Claude "how's the print looking?".
+
+What you get:
+
+| Piece | What |
+|---|---|
+| MCP tools | `camera_snapshot`, `printer_status`, `analyze_print`, `watch_events`, `watch_configure`, `pause_print`, for Claude Code, agy, Claude Desktop or anything that speaks MCP. The installer registers it with claude and agy |
+| Providers | The `claude` CLI (your Claude login), the `agy` CLI (Gemini through your Antigravity login), the Anthropic or Gemini APIs, or a local vision model on any OpenAI-compatible server (Ollama, llama.cpp, LM Studio, vLLM; default `qwen2.5vl:7b`). Ask two at once and a policy merges them: `all` (default, fail only if every one says fail) or `any` |
+| Checks | `print` (spaghetti, part knocked loose, nozzle blob, layer shift, lifting corners), `first_layer`, `bed_clear` (before a print), `nozzle`. Every one answers `ok`, `warn`, `fail` or `unknown` with issues and a confidence |
+| Watcher | Off by default. When on: a first-layer check around layer 2 to 4, then a print check every 3 minutes, desktop notifications on warn and fail, and, only if you turn `pause_on_fail` on, a pause after 2 confident fails in a row. Never spends a model call while the printer is idle |
+| HTTP API | `127.0.0.1:8090`, token-gated. Each agent gets its own token with only the scopes it needs: `view`, `analyze` (rate limited), `control` (pause, watcher). Tokens only in headers, stored as SHA-256, every request audit-logged |
+| Camera | Live frames over WebRTC (works with the stock camera AND k2cam), decoded with ffmpeg on your computer, so the printer does no extra work. Falls back to the printer AI's own capture |
+
+**Installer steps** (`deploy/k2eye/install.sh`): builds k2eye into `~/.local/bin`, checks for
+ffmpeg, writes `~/.config/k2eye/config.json` (watcher off, nothing paid), makes one 0600 token
+file per agent, runs the daemon at login (launchd on macOS, systemd --user on Linux), and
+registers the MCP server with `claude` and `agy` if they're installed. Re-running it is safe.
+
+> [!NOTE]
+> **macOS:** the Local Network privacy check identifies a program by its Mach-O LC_UUID, and Go's
+> own linker writes none. Without one the daemon gets "no route to host" to the printer even after
+> you allow it. The installer builds with `CGO_ENABLED=1 -ldflags -linkmode=external` and an ad-hoc
+> `codesign` so the permission sticks across rebuilds. Allow k2eye under System Settings > Privacy
+> & Security > Local Network the first time.
+
+**What the stock AI does,** for comparison: it takes a BMP of the plate at set points during a
+print, runs Creality's models on the printer, and queues plate photos for Creality's cloud in
+`/mnt/UDISK/ai_upload`. openk2 stops all of that. k2eye does the checking on your own machine with
+a model you picked.
+
+---
+
+## The clean room
+
+[docs/cleanroom/](docs/cleanroom/) is the spec half of a clean-room rewrite. A clean room is how
+you replace closed software without copying it: one side watches what the original does and writes
+it down as a spec. A second side, which never sees the original, builds new code from the spec plus
+public sources. The spec is the only thing that crosses over.
+
+**Permission.** The owner of this printer authorized a clean-room rewrite of its software on
+2026-10-15, for interoperability and a free-software replacement. Creality's own answer to GPL
+source requests for these parts was that they can only provide compiled files.
+
+| Spec | Covers |
+|---|---|
+| [README.md](docs/cleanroom/README.md) | The rules, source tags, the stack, the full process and port list, findings |
+| [system-boot.md](docs/cleanroom/system-boot.md) | OpenWrt, procd, init order, partitions, swupdate, what survives an update, board firmware inventory |
+| [core-ui.md](docs/cleanroom/core-ui.md) | master-server, display-server, audio-server, Monitor, the IPC between them, the print start sequence, safety duties |
+| [network-cloud.md](docs/cleanroom/network-cloud.md) | web-server's ports and the device socket protocol, app/upgrade/wifi servers, the cloud hosts, the security problems |
+| [klipper-extras.md](docs/cleanroom/klipper-extras.md) | The closed Klipper modules (CFS box, motors, probing, RS-485) from their public interface: gcode commands, status fields, error codes |
+| [camera-ai.md](docs/cleanroom/camera-ai.md) | cam_app, the WebRTC streamers, timelapse, the AI checks and uploads |
+| [STATUS.md](docs/cleanroom/STATUS.md) | Which specs and replacements are done, test results |
+| [LOG.md](docs/cleanroom/LOG.md) | Who saw what and when, and each builder's statement that they only had the specs and public sources |
+| [QUESTIONS.md](docs/cleanroom/QUESTIONS.md) | Questions the builders asked, and the answers checked on the printer |
+
+**The rules,** short version:
+
+- **Spec side** may watch anything the printer does: processes, files, ports, logs, IPC, timings,
+  symbol and string names, and what happens through the public interfaces. Specs only write down
+  behavior and interfaces. Every fact is tagged with how it was seen: **[O]** observed on the
+  printer, **[I]** inferred from a closed binary's names, **[F]** read from a firmware file,
+  **[D]** a standard or datasheet, **[M]** mainline open source.
+- **Never in a spec:** copied code, pseudo-code from disassembly, decompiled listings, copied
+  assets or AI models, secrets, or the printer's serial number.
+- **Verify gate:** anything a replacement depends on (a handshake, a message a daemon must answer,
+  a gcode sequence) is confirmed on the printer before it goes in as fact. What couldn't be
+  confirmed is an open question, not a guess.
+- **Build side** reads only `docs/cleanroom/`, `os/` and public sources (upstream Klipper,
+  Moonraker docs, LVGL, OpenWrt, RFCs, OrcaSlicer). Never Creality binaries, never the spec side's
+  scratch notes. Every openk2 component was written by builders working under those rules.
+- **The Creality binaries we looked at are NOT in this repo and never will be.**
+
+There is one retraction on record: an early note said master-server overrides the LED. That turned out to
+be our own sampling artifact (one curl and one Python start per sample is too slow and too jittery
+to time anything on a Mac). It was pulled, and the method is written down so it doesn't happen
+again.
+
+**Findings worth knowing if you own a K2,** with the details in the specs:
+
+- **ADB is open to your whole network** on stock (`adbd` on `0.0.0.0:5037`).
+- **The stock camera streamer leaks UDP sockets,** about 80 from finished sessions.
+- **The stock AI queues plate photos for Creality's cloud.**
+- **Klipper's idle timeout is effectively off on stock** (99999999 s). On stock, master-server's
+  timer is the only thing that turns idle heaters off.
+- **Creality's "open source" K2 repo is not complete:** the CFS, motor, probing and RS-485 modules
+  ship only compiled inside a GPL-3.0 project. Public threads:
+  [Creality forum](https://forum.creality.com/t/where-are-the-required-to-be-released-sources-for-crealitys-modifications-to-klipper-the-k2/30019),
+  [CrealityOfficial discussion #126](https://github.com/orgs/CrealityOfficial/discussions/126),
+  [Klipper discourse](https://klipper.discourse.group/t/creality-k2-plus-and-gpl-violations/22402/2).
+
+**Method.** The process follows our own clean-room spec method plus
+[Open Source Everything](https://github.com/zz2007327-code/Open-Source-Everything) (MIT), which we
+pull from upstream at the start of each job: the verify gate, the division-of-labor log, spec
+stripping with an interop exception, and a similarity self-check after each build. We plan to
+contribute the device and firmware side of the method back upstream.
+
 ---
 
 ## Print costs
 
 Every job gets a filament cost and an electricity cost, stored on the printer in
 `/mnt/UDISK/k2ctl/jobs.json`. Jobs from before k2ctl was installed are filled in from
-Moonraker's history the first time it starts.
+Moonraker's history the first time it starts. The touchscreen's Costs and Files screens use the
+same numbers.
 
 **Filament** is the most accurate part:
 
@@ -279,7 +922,8 @@ and works the money out from them.
 
 Tray menu > **Estimate print cost…**, then pick one or more files or drop them on the
 window. You can also right-click a file in your file manager and open it with
-**K2 print cost**, or run `k2ctl-tray --cost FILE...` from a terminal.
+**K2 print cost**, or run `k2ctl-tray --cost FILE...` from a terminal. On openk2, the
+touchscreen's Files screen shows the same estimate for every file on the printer.
 
 | File | What happens |
 |---|---|
@@ -291,7 +935,7 @@ window. You can also right-click a file in your file manager and open it with
 
 The estimate uses the same prices as the library. It takes the slicer's time and scales it by
 how long this printer really takes against the slicer's number (the median over your completed
-jobs, usually a few percent over).
+jobs, usually a few percent over; ours is x1.05 over 72 prints).
 
 On the duct from our wind tunnel project, the estimate said 257 g, 9h 50m and $5.11. The
 real print used 258 g over 9h 31m and cost $5.10.
@@ -307,6 +951,11 @@ real print used 258 g over 9h 31m and cost $5.10.
 | `~/.config/k2ctl/tray.conf` | The same, plus `slicer=` (path to Creality Print for the estimator) |
 | `deploy/local.env` | The printer's IP (and, for LAN HTTPS, its hostname) so the deploy scripts don't need it every time. The installer writes it; `deploy/local.env.example` shows the keys. Git ignores it |
 | `deploy/profiles.json` | The filament catalog. Generated by `tools/filaments/gen_filaments.py`, which also writes matching Creality Print presets. `docs/filaments.md` has the dos and don'ts and where every number came from |
+| `~/.config/k2eye/config.json` | k2eye: printer, providers and models, watcher on/off and its thresholds, tokens. See [docs/vision.md](docs/vision.md) |
+| `/mnt/UDISK/openk2/etc/openk2.conf` | openk2: adb keep/off, mDNS, NTP servers, blocked IPs, settle time. Example: `os/system/openk2.conf.example` |
+| `/mnt/UDISK/openk2/core.json` | k2core: safety timeouts, print steps to skip, device-socket compat on/off, power-loss resume (off). Example: `os/core/core.example.json` |
+| `k2cam` config | Camera size and rate, allowed networks, optional token, timelapse, screen feed mode and CPU cap. Example: `os/media/k2cam.example.json` |
+| k2screen Settings screen | Rotation, brightness, screen-off, touch fixes, effects level, ambient time, camera mode, overlay |
 
 ---
 
@@ -314,33 +963,48 @@ real print used 258 g over 9h 31m and cost $5.10.
 
 ```
 k2ctl/
-├── cmd/k2ctl/            # entry point: flags, wiring
+├── cmd/
+│   ├── k2ctl/            # entry point: flags, wiring
+│   └── k2eye/            # the camera + vision model + MCP daemon for your computer
 ├── internal/
-│   ├── api/              # HTTP + WebSocket API, serves the embedded dashboard
+│   ├── api/              # HTTP + WebSocket API, light fades, printer capture, serves the dashboard
 │   ├── moonraker/        # polls Klipper through Moonraker (:7125)
 │   ├── cxws/             # Creality's device socket (:9999): CFS, camera, device state
 │   ├── jobs/             # print library: costs, backfill, thumbnails, estimator
 │   ├── profiles/         # filament catalog and per-bay overrides
-│   └── state/            # the merged, thread-safe printer state
-├── web/                  # React + Vite dashboard (three.js for the 3D view)
+│   ├── state/            # the merged, thread-safe printer state
+│   └── vision/           # k2eye: camera client, LLM providers, checks, MCP + HTTP + watcher
+├── web/                  # React + Vite dashboard (three.js 3D view, 2D flat view, effects levels)
 ├── tray/                 # Qt 6 tray app, webcam, sensors and cost windows
-├── deploy/               # printer install, init script, optional LAN HTTPS, screen icon
+├── deploy/               # printer install, init script, optional LAN HTTPS, screen icon, k2eye installer
 ├── tools/filaments/      # catalog and Creality Print preset generator
-├── docs/                 # printer API map, touchscreen notes, filament guide, screenshots
-└── re/                   # reverse engineering notes for the touchscreen UI
+├── os/                   # openk2: the open printer stack
+│   ├── core/             #   k2core (Go)
+│   ├── screen/           #   k2screen (C, LVGL 9, zig cc)
+│   ├── media/            #   k2cam (Go, pion, gortsplib)
+│   ├── slicer/           #   OrcaSlicer, PrusaSlicer, Cura profiles, check_gcode.py
+│   └── system/           #   openk2 install/switch/revert (busybox sh) + tests
+├── docs/
+│   ├── cleanroom/        # the clean-room specs
+│   ├── vision.md         # k2eye
+│   └── ...               # printer API map, touchscreen notes, filament guide, screenshots
+└── re/                   # older reverse engineering notes for the stock touchscreen (NOT read by openk2 builders)
 ```
+
+**k2ctl on its own:**
 
 ```
 Klipper ─ Moonraker :7125 ─┐
                            ├─ k2ctl on the printer :8085 ─┬─ dashboard (any browser on the LAN)
 Creality device socket ────┘   state, print library,      ├─ tray app (Linux desktop)
-  :9999 (CFS, camera)          catalog, API               └─ your scripts (JSON API)
+  :9999 (CFS, camera)          catalog, API               ├─ k2screen (openk2 touchscreen)
+                                                          └─ your scripts (JSON API)
 ```
 
 k2ctl is one static Go binary with the dashboard built into it. It polls Moonraker every 2
-seconds, keeps a live connection to Creality's device socket, merges both into one state,
-and pushes changes to browsers over a WebSocket. The print library reads Moonraker's job
-history and the gcode files already on the printer.
+seconds, keeps a live connection to the device socket (Creality's on stock, k2core's compat one
+on openk2), merges both into one state, and pushes changes to browsers over a WebSocket. The
+print library reads Moonraker's job history and the gcode files already on the printer.
 
 ---
 
@@ -354,16 +1018,23 @@ No auth, which is why it stays on the LAN.
 | GET | `/api/ws` | The same, pushed live over a WebSocket |
 | GET | `/api/sensors` | Raw Klipper sensor objects and device socket fields |
 | GET | `/api/temps/history` | The last hour of temperatures, 2 s steps |
+| GET | `/api/motion` | Live toolhead position and speed |
 | GET | `/api/profiles` | Filament catalog |
+| POST | `/api/profiles/reload` | Re-read the catalog from disk |
 | POST | `/api/cfs/{box}/{slot}/material` | Set a CFS bay's filament |
 | POST | `/api/print/{pause\|resume\|cancel}` | Job control (cancel needs `{"confirm":true}`) |
-| POST | `/api/light`, `/api/fans`, `/api/chamber` | Light, fans, exhaust fan threshold |
+| POST | `/api/light` | Chamber light: `{"on": bool, "level": 0..1, "ramp_ms": n}`, fades by default. See [The chamber light](#the-chamber-light) |
+| GET, POST | `/api/fans` | Read or set fans |
+| POST | `/api/fans/recommended` | Apply the loaded filament's recommended fan settings |
+| POST | `/api/chamber` | Exhaust fan threshold |
 | POST | `/api/gcode` | Run gcode |
 | GET | `/api/files`, `/api/files/gcode?path=` | Gcode files on the printer, and one file's contents |
 | GET | `/api/jobs` | Print library: every job with grams, kWh and cost, plus totals |
 | GET | `/api/jobs/{id}/thumb` | A job's slicer thumbnail |
 | GET, POST | `/api/costs/settings` | Prices and wattages. POST reprices every job |
 | POST | `/api/costs/estimate` | Price a sliced gcode: `{"name", "head", "tail"}` (first ~600 kB and last ~80 kB of the file) |
+| POST | `/api/camera/offer` | WebRTC offer for the camera, passed through to the printer's streamer |
+| GET | `/api/camera/capture.jpg?w=` | The frame the printer's own AI last captured, as JPEG (`X-Capture-Age` in seconds; only fresh during a print on stock) |
 | GET | `/api/history`, `/api/version` | Moonraker's raw history, k2ctl version |
 
 **Examples:**
@@ -379,13 +1050,22 @@ curl -s http://<printer-ip>:8085/api/jobs | jq '.totals'
 curl -s -X POST http://<printer-ip>:8085/api/costs/settings \
   -d '{"kwh_price":0.14,"price_per_kg":{"PLA":16.99,"PETG":17.99}}'
 
+# fade the light to 40 % over 2 seconds
+curl -s -X POST http://<printer-ip>:8085/api/light -d '{"on":true,"level":0.4,"ramp_ms":2000}'
+
 # pause
 curl -s -X POST http://<printer-ip>:8085/api/print/pause
 ```
 
+**Other APIs in this repo:** k2core's Moonraker methods are in [os/core/API.md](os/core/API.md),
+k2cam's endpoints in [os/media/README.md](os/media/README.md), and k2eye's HTTP API and MCP tools in
+[docs/vision.md](docs/vision.md).
+
 ---
 
 ## What it touches on the printer
+
+**k2ctl:**
 
 - `/mnt/UDISK/k2ctl/`: the binary, `profiles.json`, `bays.json` (rainbow bay colors),
   `jobs.json` (the print library), `thumbs/` (job thumbnails, about 20 kB each), and
@@ -396,16 +1076,29 @@ curl -s -X POST http://<printer-ip>:8085/api/print/pause
   `deploy/install-443.sh` moves Creality's own HTTPS from 443 to 8443 so k2ctl can serve a
   real certificate on 443 (`deploy/PORT-443-NOTES.md` says how and why),
   `deploy/push-cert.sh` copies a Let's Encrypt certificate over, and
-  `deploy/printer-ui-logo.sh` puts the k2ctl icon in the touchscreen's top bar. Each has
+  `deploy/printer-ui-logo.sh` puts the k2ctl icon in the stock touchscreen's top bar. Each has
   `--revert`, and a firmware update undoes all three anyway. A certificate makes the
   browser happy on your LAN. It does NOT make k2ctl safe to expose.
+
+**openk2 (only if you install it):**
+
+- `/mnt/UDISK/openk2/`: `bin/` (k2core, k2screen, k2cam, openk2), `etc/` (configs), `state/`
+  (what was enabled before, fault history), `log/` and `logs/`, `klipper/` (optional includes).
+- `/etc/init.d/openk2` and the `/usr/sbin/openk2` link.
+- While switched: the stock init scripts listed above disabled, a marked block in `/etc/hosts`,
+  `/etc/nsswitch.conf` (backed up first), unreachable routes, NTP settings (old values saved),
+  and `/etc/hotplug.d/usb/61-openk2-camera`. `openk2 revert` undoes every one of them.
+
+**k2eye** touches nothing on the printer. It only reads the camera and Moonraker, and pauses
+through Moonraker when the watcher is on and a fail is confirmed.
 
 ---
 
 ## Building by hand
 
-Needs Go 1.22+, Node 18+, cmake, a C++ compiler, Qt 6 (Widgets, Network, and WebEngine for
-the webcam window), `unzip`, and sshpass if you don't have an SSH key on the printer.
+**k2ctl.** Needs Go 1.22+, Node 18+, cmake, a C++ compiler, Qt 6 (Widgets, Network, and
+WebEngine for the webcam window), `unzip`, and sshpass if you don't have an SSH key on the
+printer.
 
 ```bash
 make web backend      # dashboard + a binary you can run on the desktop
@@ -413,9 +1106,27 @@ make arm              # static ARMv7 binary for the printer
 deploy/deploy.sh IP   # copy it over, install the init script, start it
 make tray             # Qt tray app; cmake --install tray/build --prefix ~/.local
 make run PRINTER=IP   # run the backend on the desktop against the printer instead
+make eye              # k2eye for this computer; make eye-install to set it up
 ```
 
-`install.sh` does all of that in order.
+`install.sh` does all of that in order (except k2eye).
+
+**openk2.** Each part has its own BUILD.md with exact versions and what was built from what:
+[core](os/core/BUILD.md), [screen](os/screen/BUILD.md), [media](os/media/BUILD.md),
+[slicer](os/slicer/BUILD.md), [system](os/system/BUILD.md).
+
+| Part | Needs | Build |
+|---|---|---|
+| k2core | Go | `make -C os/core arm` (static ARMv7), `go test -race ./...` in `os/core` |
+| k2screen | zig 0.13.0 (as the ARM C cross compiler), git, make, python3 | `make -C os/screen deps` once (LVGL v9.2.2 and cJSON v1.7.18, pinned), then `make -C os/screen arm`. A desktop simulator build renders every screen to PNG |
+| k2cam | Go | `make -C os/media arm`, `go test -race ./...` in `os/media` |
+| openk2 | sh, shellcheck (optional) | `os/system/tests/run.sh` runs 200+ checks against a fake printer tree |
+| slicer | Python 3 | `python3 os/slicer/check_gcode.py file.gcode` |
+
+**On a Mac** (how all of openk2 and k2eye were built): Go and Node from their official tarballs
+in `~/.local/opt` work fine, and zig cross-compiles the screen without any ARM toolchain. If your
+repo sits in a folder that syncs to a cloud drive, keep `web/node_modules` out of it (we symlink
+it to `node_modules.nosync`), or the sync chews on 30,000 files.
 
 ---
 
@@ -426,10 +1137,15 @@ make run PRINTER=IP   # run the backend on the desktop against the printer inste
 - Look at the log: `ssh root@<printer-ip> 'logread | grep k2ctl | tail -30'`
 - After a printer reboot give it a minute. `/mnt/UDISK` mounts late and the service waits for it.
 
+**The dashboard is blank or the model card says it failed:**
+- Your browser probably has no working WebGL. Add `?fx=basic` to the URL, or pick basic in the
+  footer. The model then draws flat in 2D.
+
 **Progress or the layer count looks wrong:**
 - The device socket sometimes reports numbers for a job it did not start (prints started
   from Moonraker or Fluidd). k2ctl checks them against Moonraker's position in the file and
-  uses that when they disagree. The layer count is hidden then.
+  uses that when they disagree. If the layer reads 0 mid-print, the view works the layer out
+  from progress.
 
 **The library's prices look off:**
 - Set your spool prices and electricity rate under **Prices**. The defaults are placeholders.
@@ -442,13 +1158,68 @@ make run PRINTER=IP   # run the backend on the desktop against the printer inste
 
 **Scrolling is slow on an older machine:**
 - The 3D view pauses while you scroll and stops drawing when it is off screen. If it is
-  still slow, turn on "reduce motion" in your OS settings, which also turns off the
-  background particles.
+  still slow, pick lite or basic in the footer, or turn on "reduce motion" in your OS.
 
 **The tray icon does not show up:**
 - Your desktop needs a system tray (KDE, Cinnamon and XFCE have one; stock GNOME needs the
   AppIndicator extension).
 - Run `k2ctl-tray` from a terminal to see its errors.
+
+**k2eye on a Mac says "no route to host":**
+- Allow k2eye under System Settings > Privacy & Security > Local Network. If it is allowed and
+  still fails, it was built without an LC_UUID; rebuild with `deploy/k2eye/install.sh`, which
+  links it with the system linker and signs it.
+
+**OrcaSlicer's command line exits and writes nothing:**
+- Flatten the presets (no `inherits`), keep the stock printer name, and check
+  `retraction_distances_when_cut` is between 10 and 18. See [Printing from free slicers](#printing-from-free-slicers).
+
+**After `openk2 revert` the camera is dead:**
+- The stock `auto_uvc.sh` fails if something still holds the camera, writes a bad
+  `/tmp/.cam_version`, and cam_app dies silently. revert now guards against this, but if it
+  happens: make sure nothing holds `/dev/video0`, delete `/tmp/.cam_version` and the cam pid
+  files, and run `auto_uvc.sh add` again. A power cycle also fixes it.
+
+**`openk2 switch` says something came back:**
+- Something restarted a stock daemon twice. Run `openk2 revert`, then `openk2 status`, and look
+  at `/mnt/UDISK/openk2/log/openk2.log`.
+
+**adb isn't back after revert:**
+- Its init script sets the USB gadget up differently on a running system. A reboot brings it
+  back.
+
+**Never fix anything by restarting Klipper.** On the K2 a Klipper restart can trip the MCU into a
+shutdown that needs a power cycle anyway. Power-cycle the printer instead.
+
+---
+
+## Known issues
+
+| Issue | Where | Notes |
+|---|---|---|
+| A fault stays on the status bar until it's cleared | k2screen / k2core | The false end-of-print runout from the first print still shows after the fix, because fault history persists. Clear it with `k2core_fault_clear` |
+| The job card can keep the last mid-print numbers after a print completes | k2screen | Seen once after the first print: state COMPLETE, but percent and layer from earlier. Being looked at |
+| Long file names overlap the size line in the Files list | k2screen | Cosmetic |
+| Temperature labels can clip at the right edge of their card | k2screen | Cosmetic |
+| Multi-color prints, CFS load/unload, pause/resume untested on the printer | openk2 | Next tests, done supervised |
+| Power-loss resume is off | k2core | On purpose until it's verified |
+| k2ctl's LAN HTTPS certificate expires 2026-12-09 | deploy | The box that renewed it is gone. Plain HTTP on 8085 keeps working |
+| k2ctl's tray is Linux-only | tray | The dashboard works anywhere |
+
+---
+
+## Roadmap
+
+1. Multi-color test print on openk2 (CFS color changes from mainline Orca), plus pause/resume and
+   a supervised CFS load and unload from the screen.
+2. Upstream contributions, each only with the owner's OK:
+   - the "Creality K2 Moonraker" system profile for mainline OrcaSlicer, with the fix for the
+     out-of-range `retraction_distances_when_cut` in the stock K2 profile;
+   - our device and firmware method to Open Source Everything.
+3. Power-loss resume, once we've verified what Creality's resume really does.
+4. Klipper's closed modules (CFS, motors, probing), clean-room, run in shadow mode beside the stock
+   ones and compared on real prints before anything switches.
+5. Board firmware stays out of scope.
 
 ---
 
@@ -459,46 +1230,88 @@ Only through a VPN back to your home network. Never with a port forward or a pub
 See [the warning](#lan-only).
 
 **Does it use the Creality cloud?**
-No. Everything stays between the printer and your devices.
+k2ctl doesn't. openk2 blocks it outright while switched.
 
 **Does it restart Klipper or change the printer's config?**
 No. Deploying or updating k2ctl restarts only k2ctl, which is safe in the middle of a print.
+openk2 never restarts Klipper either. Its optional Klipper includes take effect at the next power
+cycle, and only if you enable them.
+
+**Can openk2 brick my printer?**
+It doesn't touch the bootloader, the kernel, Klipper or any board firmware, only userland programs
+on the data partition plus a few config files it backs up. `openk2 revert` puts it all back, and we
+tested that on the real printer. That said, it is experimental software running a hot, fast
+machine, so watch the first prints.
+
+**Does Creality Print still work under openk2?**
+It should for sending and watching prints on the LAN, through k2core's device-socket compat and
+k2cam's WebRTC endpoint, but we haven't tested Creality Print against openk2 yet. Cloud features
+don't, on purpose.
+
+**Do I need openk2 to use k2ctl?**
+No. k2ctl works on the stock printer and that is the stable setup. openk2 is optional.
 
 **Does it work on a K2 Pro or K2 Plus?**
-Untested. They run the same software, so it may well work. If you try it, please tell us how
-it went.
+Untested. They run the same software, so k2ctl may well work. openk2 will need its checks
+(model, max Z, bed size) adjusted. If you try it, please tell us how it went.
 
 **What happens after a firmware update?**
-Open the dashboard. If it is gone, run the install line again.
+k2ctl: open the dashboard. If it is gone, run the install line again. openk2: everything lives on
+`/mnt/UDISK` and the overlay, so the switch survives an update, but a new firmware with new
+daemons won't be known to openk2 until we add them. Revert, update, check, then switch again.
 
 **How accurate are the costs?**
 Filament grams are what the printer really extruded. The money is only as good as the prices
 you enter. Electricity is an estimate built from the heaters' real duty and wattages we
 could not all confirm. See [Print costs](#print-costs).
 
+**Is the AI going to cancel my print because of a shadow?**
+The k2eye watcher is off by default, and so is its pausing. With both on, it needs 2 confident
+fails in a row before it pauses (it never cancels), and with two models the default policy only
+fails when both say fail.
+
 ---
 
 ## Credits and dependencies
 
-| Project | What k2ctl uses it for | License |
+| Project | What we use it for | License |
 |---|---|---|
-| [Klipper](https://www.klipper3d.org) and [Moonraker](https://github.com/Arksine/moonraker) | The printer firmware and API k2ctl reads (Creality's builds ship on the K2) | GPL-3.0 |
+| [Klipper](https://www.klipper3d.org) and [Moonraker](https://github.com/Arksine/moonraker) | The printer firmware and API everything here talks to (Creality's builds ship on the K2) | GPL-3.0 |
 | [React](https://react.dev) and [Vite](https://vitejs.dev) | The dashboard | MIT |
 | [three.js](https://threejs.org) | The 3D toolpath view | MIT |
-| [gorilla/websocket](https://github.com/gorilla/websocket) | WebSockets in the backend | BSD-2-Clause |
+| [gorilla/websocket](https://github.com/gorilla/websocket) | WebSockets in k2ctl, k2core and k2cam | BSD-2-Clause |
+| [Pion WebRTC](https://github.com/pion/webrtc) | k2eye's camera client and k2cam's WebRTC server | MIT |
+| [gortsplib](https://github.com/bluenviron/gortsplib) and [mediacommon](https://github.com/bluenviron/mediacommon) | k2cam's RTSP server and MP4 timelapse | MIT |
+| [LVGL](https://lvgl.io) v9.2.2 (with its bundled lodepng and TJpgDec) | k2screen | MIT (TJpgDec: ChaN's permissive license) |
+| [cJSON](https://github.com/DaveGamble/cJSON) v1.7.18 | k2screen | MIT |
+| [zig](https://ziglang.org) 0.13.0 | Cross-compiling k2screen to static ARMv7 | MIT |
+| [FFmpeg](https://ffmpeg.org) | k2eye decodes camera frames with it; k2cam uses the copy already on the printer for stills and the screen feed (not bundled) | LGPL/GPL |
 | [Qt 6](https://www.qt.io) | The tray app | LGPL-3.0 |
 | [Space Grotesk](https://fonts.google.com/specimen/Space+Grotesk) and [IBM Plex Mono](https://github.com/IBM/plex) | Dashboard fonts | OFL-1.1 |
+| [Montserrat](https://github.com/JulietaUla/Montserrat) (as bundled in LVGL) | k2screen font | OFL-1.1 |
+| [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer), [PrusaSlicer](https://github.com/prusa3d/PrusaSlicer), [Cura](https://github.com/Ultimaker/Cura) | The slicers our profiles are for (not bundled) | AGPL-3.0 / AGPL-3.0 / LGPL-3.0 |
+| [Open Source Everything](https://github.com/zz2007327-code/Open-Source-Everything) | Clean-room method (verify gate, labor log, similarity check) | MIT |
 | [Creality Print](https://www.creality.com/pages/download-software) | Headless slicing for `.3mf` estimates (not bundled) | Creality's terms |
 
-k2ctl is an independent project. It is not affiliated with or endorsed by Creality. Creality
-and K2 are Creality's trademarks.
+k2ctl and openk2 are independent projects. They are not affiliated with or endorsed by Creality.
+Creality and K2 are Creality's trademarks.
 
 ---
 
 ## Contributing
 
-Issues and pull requests are welcome, especially from K2 Pro and K2 Plus owners. Read `docs/`
-before touching the printer side; the watchdog and port notes are there because we hit them.
+Issues and pull requests are welcome, especially from K2 Pro and K2 Plus owners.
+
+- Read `docs/` before touching the printer side; the watchdog and port notes are there because we
+  hit them.
+- **openk2 code is clean-room.** If you work on anything under `os/`, read only `docs/cleanroom/`,
+  `os/`, and public sources. Do NOT read Creality binaries, decompile anything, or use the older
+  `re/` notes or `docs/touchscreen-ui.md`. Add your row to `docs/cleanroom/LOG.md` saying what you
+  read. If a spec is unclear, add a question to `docs/cleanroom/QUESTIONS.md` and pick the safest
+  behavior, never a guess that moves a motor or heats something.
+- Spec-side work (watching the printer) follows the rules in
+  [docs/cleanroom/README.md](docs/cleanroom/README.md): no copied code, no secrets, no serial
+  numbers, every fact tagged.
 
 Questions, bugs, or a variant it does not handle: **github@falcontechnix.com**
 
@@ -506,14 +1319,15 @@ Questions, bugs, or a variant it does not handle: **github@falcontechnix.com**
 
 ## License
 
-k2ctl is licensed under the [GNU General Public License v3.0](LICENSE). You can use,
-change and share it. If you share a changed version, it has to stay GPL-3.0 with its source
+k2ctl and openk2 are licensed under the [GNU General Public License v3.0](LICENSE). You can use,
+change and share them. If you share a changed version, it has to stay GPL-3.0 with its source
 available too.
 
-- **k2ctl**: [GPL-3.0](LICENSE), © sworrl / Falcon Technix
+- **k2ctl, openk2, k2eye, the specs**: [GPL-3.0](LICENSE), © sworrl / Falcon Technix
 - **Klipper, Moonraker**: GPL-3.0, their authors
-- **React, Vite, three.js**: MIT; **gorilla/websocket**: BSD-2-Clause; **Qt 6**: LGPL-3.0;
-  **Space Grotesk, IBM Plex Mono**: OFL-1.1. All compatible with GPL-3.0.
+- **React, Vite, three.js, Pion, gortsplib, LVGL, cJSON, zig**: MIT; **gorilla/websocket**:
+  BSD-2-Clause; **Qt 6**: LGPL-3.0; **Space Grotesk, IBM Plex Mono, Montserrat**: OFL-1.1.
+  All compatible with GPL-3.0.
 
 ---
 
@@ -523,6 +1337,6 @@ available too.
 
 a Falcon Technix tool
 
-[Install](#install) · [Issues](https://github.com/sworrl/k2ctl/issues) · github@falcontechnix.com
+[Install](#install) · [openk2](#openk2-the-open-printer-stack) · [Issues](https://github.com/sworrl/k2ctl/issues) · github@falcontechnix.com
 
 </div>
