@@ -1029,7 +1029,7 @@ func (d devBackend) Script(ctx context.Context, g string) error {
 	return d.s.mr.Script(ctx, g)
 }
 func (d devBackend) Moonraker(ctx context.Context, m string, p any, out any) error {
-	if m == "printer.print.cancel" && d.s.prepRunning() {
+	if m == "printer.print.cancel" {
 		_, err := d.s.mPrintCancel(ctx, nil)
 		return err
 	}

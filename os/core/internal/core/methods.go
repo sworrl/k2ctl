@@ -230,6 +230,7 @@ func (s *Service) reportBlockedStart(filename string, res any, err error) string
 
 // StartPrint checks and starts the prep in the background.
 func (s *Service) StartPrint(a startArgs) (any, error) {
+	s.tryUnjamRS485()
 	sn := s.st.Snapshot()
 	if sn.KlippyState() != "ready" {
 		return nil, moon.Errf(409, "Klipper is not ready (%s)", sn.KlippyState())
@@ -367,6 +368,7 @@ func (s *Service) runPrep(ctx context.Context, p *prep.Plan) {
 	}
 	s.mu.Unlock()
 	if err != nil {
+		s.tryUnjamRS485()
 		hctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		herr := s.gcode(hctx, prep.HeatersOff)
 		cancel()
@@ -386,9 +388,10 @@ func (s *Service) runPrep(ctx context.Context, p *prep.Plan) {
 	s.emit("prep")
 }
 
-// mPrintCancel stops k2core's print start when one runs, otherwise cancels a running or
-// paused print (cancelPrint).
+// mPrintCancel stops k2core's print start when one runs, cancels a running or paused print
+// (cancelPrint), or resets a finished/cancelled/failed print back to standby via SDCARD_RESET_FILE.
 func (s *Service) mPrintCancel(ctx context.Context, raw json.RawMessage) (any, error) {
+	s.tryUnjamRS485()
 	s.mu.Lock()
 	cancel := s.prepCancel
 	s.mu.Unlock()
@@ -400,7 +403,21 @@ func (s *Service) mPrintCancel(ctx context.Context, raw json.RawMessage) (any, e
 	if sn.Active() {
 		return s.cancelPrint(ctx, sn.PrintState())
 	}
-	return nil, moon.Errf(409, "no print start or print is running (print is %q)", sn.PrintState())
+	ps := sn.PrintState()
+	if ps == "cancelled" || ps == "error" || ps == "complete" {
+		rctx, rcancel := context.WithTimeout(ctx, s.callTimeout())
+		defer rcancel()
+		if sn.AnyHeaterOn() {
+			_ = s.gcode(rctx, prep.HeatersOff)
+		}
+		if err := s.gcode(rctx, "SDCARD_RESET_FILE"); err != nil {
+			return nil, moon.Errf(500, "SDCARD_RESET_FILE: %v", err)
+		}
+		cleared := s.faults.Ack("")
+		s.emit("print_cancel")
+		return map[string]any{"cancelled": true, "what": "reset", "state": ps, "faults_cleared": cleared}, nil
+	}
+	return nil, moon.Errf(409, "no print start or print is running (print is %q)", ps)
 }
 
 // ---- CFS ----

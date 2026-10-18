@@ -296,7 +296,8 @@ func TestEmptyHeadNoAction(t *testing.T) {
 	}
 }
 
-// k2core_print_cancel cancels a running or paused print, not only a prep.
+// k2core_print_cancel cancels a running or paused print, not only a prep, and resets a
+// cancelled/error/complete print via SDCARD_RESET_FILE.
 func TestPrintCancelRunning(t *testing.T) {
 	h := newHarness(t, nil)
 	r := h.fm.callAgent("k2core_print_cancel", map[string]any{})
@@ -312,4 +313,37 @@ func TestPrintCancelRunning(t *testing.T) {
 	if !hasCall(h, "printer.print.cancel") {
 		t.Fatal("printer.print.cancel not called")
 	}
+
+	h.fm.setStatus("print_stats", map[string]any{"state": "cancelled", "filename": "two.gcode"})
+	h.waitFor("cancelled", func() bool { return h.svc.st.Snapshot().PrintState() == "cancelled" })
+	resReset := result(t, h.fm.callAgent("k2core_print_cancel", map[string]any{}))
+	if resReset["cancelled"] != true || resReset["what"] != "reset" || resReset["state"] != "cancelled" {
+		t.Fatalf("reset %v", resReset)
+	}
 }
+
+func TestRS485Unjam(t *testing.T) {
+	frame := makeRS485BoxReply(0x02, 0x0d)
+	want := []byte{0xf7, 0x02, 0x03, 0x00, 0x0d, 0x9e}
+	if len(frame) != len(want) {
+		t.Fatalf("len %d != %d", len(frame), len(want))
+	}
+	for i := range want {
+		if frame[i] != want[i] {
+			t.Fatalf("byte %d: got 0x%02x want 0x%02x", i, frame[i], want[i])
+		}
+	}
+
+	logTail := `[INFO] 2026-10-18 10:17:25,922 [root] [reactor:_check_timers:168] cmd[0x2 0x5 0xff 0xd 0xf 0x2] get response or timeout
+[WARNING] 2026-10-18 10:17:25,924 [root] [reactor:_check_timers:168] do not get response, retries = 1, cmd = b'\x02\x05\xff\r\x0f\x02'
+[INFO] 2026-10-18 10:17:25,925 [root] [reactor:_check_timers:168] retries = 0, cmd = 0x2 0x5 0xff 0xd 0xf 0x2
+`
+	addr, fn, ok := parsePendingRS485BoxCmd(logTail, func(u int) bool { return u == 1 })
+	if !ok || addr != 2 || fn != 0x0d {
+		t.Fatalf("parsePendingRS485BoxCmd got (%d, 0x%02x, %v)", addr, fn, ok)
+	}
+	if _, _, ok := parsePendingRS485BoxCmd(logTail, func(u int) bool { return u == 2 }); ok {
+		t.Fatal("should not unjam connected unit")
+	}
+}
+

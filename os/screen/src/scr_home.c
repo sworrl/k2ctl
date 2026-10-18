@@ -37,6 +37,11 @@ static void q_pause_cb(lv_event_t *e)
     else ui_show(SCR_FILES);
 }
 
+static bool job_ended(const printer_t *p)
+{
+    return !ui_busy(p) && p->filename[0] && (!strcmp(p->pstate, "cancelled") || !strcmp(p->pstate, "error"));
+}
+
 static void q_stop_cb(lv_event_t *e)
 {
     printer_t p;
@@ -44,6 +49,8 @@ static void q_stop_cb(lv_event_t *e)
     if (ui_busy(&p))
         ui_confirm("Stop the print?", "The print is cancelled and cannot be resumed. Klipper runs CANCEL_PRINT.",
                    "Stop print", true, do_cancel, NULL);
+    else if (job_ended(&p))
+        k2core_print_cancel();
     else
         ui_show(SCR_TEMPS);
 }
@@ -314,6 +321,7 @@ void home_update(const printer_t *p)
     else if (!strcmp(p->pstate, "paused")) { btn_set_text(q_pause, LV_SYMBOL_PLAY, "Resume"); btn_set_kind(q_pause, BTN_PRIMARY); }
     else { btn_set_text(q_pause, LV_SYMBOL_PLAY, "Print"); btn_set_kind(q_pause, BTN_PRIMARY); }
     if (busy) { btn_set_text(q_stop, LV_SYMBOL_STOP, "Stop"); btn_set_kind(q_stop, BTN_DANGER); }
+    else if (job_ended(p)) { btn_set_text(q_stop, LV_SYMBOL_CLOSE, "Clear"); btn_set_kind(q_stop, BTN_NORMAL); }
     else { btn_set_text(q_stop, LV_SYMBOL_CHARGE, "Heat"); btn_set_kind(q_stop, BTN_NORMAL); }
     set_enabled(q_pause, ok);
     set_enabled(q_stop, ok || !busy);

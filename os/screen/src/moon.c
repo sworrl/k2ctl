@@ -422,5 +422,13 @@ void moon_print_start(const char *filename)
 
 void moon_print_pause(void) { moon_call("printer.print.pause", NULL, toast_err, "Pause"); }
 void moon_print_resume(void) { moon_call("printer.print.resume", NULL, toast_err, "Resume"); }
-void moon_print_cancel(void) { moon_call("printer.print.cancel", NULL, toast_err, "Cancel"); }
+void moon_print_cancel(void)
+{
+    printer_t p;
+    state_get(&p);
+    if (!strcmp(p.pstate, "cancelled") || !strcmp(p.pstate, "error") || !strcmp(p.pstate, "complete"))
+        moon_gcode("SDCARD_RESET_FILE");
+    else
+        moon_call("printer.print.cancel", NULL, toast_err, "Cancel");
+}
 void moon_estop(void) { moon_call("printer.emergency_stop", NULL, toast_err, "Emergency stop"); }

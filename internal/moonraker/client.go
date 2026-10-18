@@ -117,7 +117,20 @@ func (c *Client) GCode(script string) error {
 
 func (c *Client) Pause() error  { return c.post("/printer/print/pause", nil, nil) }
 func (c *Client) Resume() error { return c.post("/printer/print/resume", nil, nil) }
-func (c *Client) Cancel() error { return c.post("/printer/print/cancel", nil, nil) }
+func (c *Client) Cancel() error {
+	var r result[map[string]any]
+	if err := c.post("/server/extensions/request", map[string]any{"agent": "k2core", "method": "k2core_print_cancel", "arguments": map[string]any{}}, &r); err == nil {
+		if _, hasErr := r.Result["error"]; !hasErr {
+			c.k2Wake()
+			return nil
+		}
+	}
+	st := c.store.Snapshot().Job.State
+	if st == "cancelled" || st == "error" || st == "complete" {
+		return c.GCode("TURN_OFF_HEATERS\nSDCARD_RESET_FILE")
+	}
+	return c.post("/printer/print/cancel", nil, nil)
+}
 
 // File is one entry of the printer's gcodes root.
 type File struct {
