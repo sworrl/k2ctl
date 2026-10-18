@@ -13,26 +13,32 @@ import (
 )
 
 type Info struct {
-	Path             string            `json:"-"`
-	Size             int64             `json:"size"`
-	Slicer           string            `json:"slicer"`
-	PrinterModel     string            `json:"printer_model"`
-	NozzleDiameter   float64           `json:"nozzle_diameter"`
-	MaxZ             float64           `json:"max_z"`
-	ExtruderTemp     float64           `json:"extruder_temp"`
-	BedTemp          float64           `json:"bed_temp"`
-	ChamberTemp      float64           `json:"chamber_temp"`
-	MaxExtruderSeen  float64           `json:"max_extruder_seen"`
-	MaxBedSeen       float64           `json:"max_bed_seen"`
-	MaxChamberSeen   float64           `json:"max_chamber_seen"`
-	FilamentTypes    []string          `json:"filament_types"`
-	FilamentColors   []string          `json:"filament_colors"`
-	ToolsUsed        []int             `json:"tools_used"`
-	MulticolorMethod int               `json:"multicolor_method"`
-	HasStartPrint    bool              `json:"has_start_print"`
-	StartPrintTemps  bool              `json:"start_print_has_temps"`
-	HomeBeforeMove   bool              `json:"home_before_move"`
-	Comments         map[string]string `json:"-"`
+	Path            string   `json:"-"`
+	Size            int64    `json:"size"`
+	Slicer          string   `json:"slicer"`
+	PrinterModel    string   `json:"printer_model"`
+	NozzleDiameter  float64  `json:"nozzle_diameter"`
+	MaxZ            float64  `json:"max_z"`
+	ExtruderTemp    float64  `json:"extruder_temp"`
+	BedTemp         float64  `json:"bed_temp"`
+	ChamberTemp     float64  `json:"chamber_temp"`
+	MaxExtruderSeen float64  `json:"max_extruder_seen"`
+	MaxBedSeen      float64  `json:"max_bed_seen"`
+	MaxChamberSeen  float64  `json:"max_chamber_seen"`
+	FilamentTypes   []string `json:"filament_types"`
+	FilamentColors  []string `json:"filament_colors"`
+	ToolsUsed       []int    `json:"tools_used"`
+	// FirstTool is the first T<n> line in file order, -1 when the file has none.
+	// ExtrudeBeforeTool is true when an extruding move (G0..G3 with E > 0) comes before
+	// that first T<n> (or the file has no T<n> but extrudes): nothing in the file loads a
+	// CFS slot before filament is needed (STATUS.md, hub mount print start 2026-10-18).
+	FirstTool         int               `json:"first_tool"`
+	ExtrudeBeforeTool bool              `json:"extrude_before_tool"`
+	MulticolorMethod  int               `json:"multicolor_method"`
+	HasStartPrint     bool              `json:"has_start_print"`
+	StartPrintTemps   bool              `json:"start_print_has_temps"`
+	HomeBeforeMove    bool              `json:"home_before_move"`
+	Comments          map[string]string `json:"-"`
 }
 
 var (
@@ -40,7 +46,111 @@ var (
 	reTool      = regexp.MustCompile(`^T(\d{1,2})\b`)
 	reParamS    = regexp.MustCompile(`\bS(-?\d+(\.\d+)?)`)
 	reStartTemp = regexp.MustCompile(`(?i)\b(EXTRUDER_TEMP|BED_TEMP)=(-?\d+(\.\d+)?)`)
+	reParamE    = regexp.MustCompile(`\bE(\d*\.?\d+)`)
 )
+
+// startScan follows the file from the top until it knows which tool the first extrusion
+// uses: the first T<n>, and whether an extruding move came before it.
+type startScan struct {
+	firstTool int
+	extruded  bool // an extruding move before any T<n>
+	after     int  // command lines seen since that move
+	relE      bool // M83 seen: E is relative, so any E > 0 extrudes
+	lastE     float64
+}
+
+func newStartScan() startScan { return startScan{firstTool: -1} }
+
+// done reports that the answer is known: the first T<n> is found, or the file extruded
+// without one and no T<n> followed within startLookahead command lines (ReadStart stops then;
+// Parse reads on and still records a later first T<n>).
+func (st *startScan) done() bool {
+	return st.firstTool >= 0 || (st.extruded && st.after > startLookahead)
+}
+
+const startLookahead = 2000
+
+// line takes one upper-case command line (comment stripped) and its first word.
+func (st *startScan) line(word, up string) {
+	if st.firstTool >= 0 {
+		return
+	}
+	if st.extruded {
+		st.after++
+	}
+	switch word {
+	case "M83":
+		st.relE = true
+		return
+	case "M82":
+		st.relE = false
+		return
+	case "G92":
+		if m := reParamE.FindStringSubmatch(up); m != nil {
+			st.lastE, _ = strconv.ParseFloat(m[1], 64)
+		}
+		return
+	case "G0", "G1", "G2", "G3":
+		m := reParamE.FindStringSubmatch(up)
+		if m == nil {
+			return
+		}
+		e, _ := strconv.ParseFloat(m[1], 64)
+		if (st.relE && e > 0) || (!st.relE && e > st.lastE) {
+			st.extruded = true // stays true: it came before any T<n>
+		}
+		if !st.relE {
+			st.lastE = e
+		}
+		return
+	}
+	if m := reTool.FindStringSubmatch(word); m != nil && len(m[0]) == len(word) {
+		st.firstTool, _ = strconv.Atoi(m[1])
+	}
+}
+
+// commandWord strips a comment and returns the upper-case line and its first word, or ""
+// for a comment or blank line.
+func commandWord(raw string) (string, string) {
+	line := strings.TrimSpace(raw)
+	if line == "" || line[0] == ';' {
+		return "", ""
+	}
+	if i := strings.IndexByte(line, ';'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	up := strings.ToUpper(line)
+	word := up
+	if i := strings.IndexAny(up, " \t"); i >= 0 {
+		word = up[:i]
+	}
+	return up, word
+}
+
+// ReadStart reads only as far as needed to know the first tool and whether the file extrudes
+// before selecting one. Fast on a large file: it stops at the first T<n>, or startLookahead
+// command lines after an extruding move with no T<n> before it.
+// Used when a print k2core did not start begins and must be checked within seconds.
+func ReadStart(path string) (firstTool int, extrudeBeforeTool bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return -1, false, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	st := newStartScan()
+	for sc.Scan() && !st.done() {
+		up, word := commandWord(sc.Text())
+		if word != "" {
+			st.line(word, up)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return -1, false, err
+	}
+	return st.firstTool, st.extruded, nil
+}
 
 // Read parses a gcode file. It scans every line once, which takes a few seconds for a large
 // file on the printer.
@@ -70,6 +180,7 @@ func Parse(r io.Reader) (*Info, error) {
 	sc.Buffer(make([]byte, 64*1024), 4<<20)
 	tools := map[int]bool{}
 	moved := false
+	start := newStartScan()
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
@@ -100,6 +211,7 @@ func Parse(r io.Reader) (*Info, error) {
 		if i := strings.IndexAny(up, " \t"); i >= 0 {
 			word = up[:i]
 		}
+		start.line(word, up)
 		switch word {
 		case "START_PRINT":
 			in.HasStartPrint = true
@@ -152,6 +264,7 @@ func Parse(r io.Reader) (*Info, error) {
 		return nil, err
 	}
 	in.fromComments()
+	in.FirstTool, in.ExtrudeBeforeTool = start.firstTool, start.extruded
 	for n := 0; n < 100; n++ {
 		if tools[n] {
 			in.ToolsUsed = append(in.ToolsUsed, n)

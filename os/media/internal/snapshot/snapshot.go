@@ -133,20 +133,47 @@ func (s *Snapshotter) JPEG(ctx context.Context) ([]byte, *hub.Frame, error) {
 	if s.cacheID == [2]uint64{f.Gen, f.Seq} && s.cache != nil {
 		return s.cache, f, nil
 	}
+	jpg, err := s.decode(ctx, f.AnnexB(), 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.cacheID = [2]uint64{f.Gen, f.Seq}
+	s.cache = jpg
+	return s.cache, f, nil
+}
+
+// DecodeJPEG turns one self-contained Annex-B keyframe (SPS + PPS + IDR, such as a stored
+// timelapse frame) into a JPEG with the same ffmpeg call as /snapshot.jpg. With maxW > 0
+// the picture is scaled to that width (height follows, kept even); it is never upscaled by
+// the caller's contract, only here if asked. Decodes are serialised with the snapshot's
+// own, so the printer runs one ffmpeg at a time. ErrNoJPEG when there is no usable ffmpeg.
+func (s *Snapshotter) DecodeJPEG(ctx context.Context, annexB []byte, maxW int) ([]byte, error) {
+	if ok, _ := s.JPEGAvailable(); !ok {
+		return nil, ErrNoJPEG
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.decode(ctx, annexB, maxW)
+}
+
+// decode runs ffmpeg on one keyframe. Caller holds s.mu.
+func (s *Snapshotter) decode(ctx context.Context, annexB []byte, maxW int) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, s.cmd, "-hide_banner", "-loglevel", "error",
-		"-f", "h264", "-i", "pipe:0", "-frames:v", "1", "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1")
-	cmd.Stdin = bytes.NewReader(f.AnnexB())
+	args := []string{"-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0", "-frames:v", "1"}
+	if maxW > 0 {
+		args = append(args, "-vf", fmt.Sprintf("scale=%d:-2", maxW))
+	}
+	args = append(args, "-q:v", "4", "-f", "image2", "-c:v", "mjpeg", "pipe:1")
+	cmd := exec.CommandContext(ctx, s.cmd, args...)
+	cmd.Stdin = bytes.NewReader(annexB)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, nil, fmt.Errorf("decode keyframe: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("decode keyframe: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if out.Len() < 4 || out.Bytes()[0] != 0xff || out.Bytes()[1] != 0xd8 {
-		return nil, nil, errors.New("decoder gave no JPEG")
+		return nil, errors.New("decoder gave no JPEG")
 	}
-	s.cacheID = [2]uint64{f.Gen, f.Seq}
-	s.cache = out.Bytes()
-	return s.cache, f, nil
+	return out.Bytes(), nil
 }

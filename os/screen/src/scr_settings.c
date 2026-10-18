@@ -4,13 +4,101 @@
 #include "hal.h"
 #include "fx.h"
 #include "camera.h"
+#include "k2core.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static lv_obj_t *rot_dd, *sleep_dd, *bright, *sw_swap, *sw_ix, *sw_iy, *revert_btn, *info, *https_btn;
 static const int SLEEP_MIN[] = { 0, 2, 5, 10, 30, 60 };
 static const int CYCLE_S[] = { 0, 10, 20, 30, 60 };
 static lv_obj_t *fx_dd, *ovl_sw, *cycle_dd, *fx_note, *cam_dd;
+static lv_obj_t *loc_dd, *cur_dd, *clk_dd, *sec_sw, *date_dd, *num_dd, *temp_dd, *len_dd, *wt_dd;
+
+// ---- finish tune (k2core plays it on the buzzer when a print completes) ----
+static lv_obj_t *tune_dd, *tune_play;
+static char tune_names[120][24];
+static int ntunes;
+
+// dropdown rows: 0 beep only, 1 random (a different long tune each time), then the presets
+static const char *tune_pick(void)
+{
+    int i = (int)lv_dropdown_get_selected(tune_dd);
+    if (i == 1) return "random";
+    return i <= 1 || i - 2 >= ntunes ? "" : tune_names[i - 2];
+}
+
+static void tune_cb(lv_event_t *e) { k2core_set_tune(tune_pick()); }
+static void tune_play_cb(lv_event_t *e) { k2core_play_tune(tune_pick()); }
+
+static void tunes_cb(void *ud, const cJSON *res, const char *err)
+{
+    if (!tune_dd || !res) return;
+    static char opts[4000];
+    size_t o = (size_t)snprintf(opts, sizeof opts, "beep only\nrandom");
+    const char *cur = jstr(res, "complete", "");
+    uint32_t sel = !strcasecmp(cur, "random") ? 1 : 0;
+    ntunes = 0;
+    const cJSON *n;
+    // the long ones (complete) are what a finish tune picks from
+    const cJSON *list = cJSON_GetObjectItemCaseSensitive(res, "complete_names");
+    if (!cJSON_IsArray(list)) list = cJSON_GetObjectItemCaseSensitive(res, "names");
+    cJSON_ArrayForEach(n, list) {
+        if (!cJSON_IsString(n) || ntunes >= (int)(sizeof tune_names / sizeof tune_names[0]) || o >= sizeof opts - 40) break;
+        copy_str(tune_names[ntunes], sizeof tune_names[0], n->valuestring);
+        o += (size_t)snprintf(opts + o, sizeof opts - o, "\n%s", n->valuestring);
+        ntunes++;
+        if (!strcasecmp(n->valuestring, cur)) sel = (uint32_t)ntunes + 1;
+    }
+    lv_dropdown_set_options(tune_dd, opts);
+    lv_dropdown_set_selected(tune_dd, sel);
+    set_enabled(tune_dd, true);
+    set_enabled(tune_play, true);
+}
+
+// ---- locale ----
+// Everything the locale decides can be overridden one piece at a time. The clock list is
+// every 24-hour style in use; there is no AM/PM anywhere on this screen, on purpose.
+static void rebuild_later(void *ud);
+static void loc_changed(bool rebuild)
+{
+    conf_save(&g_set);
+    loc_init();
+    if (rebuild) uiq_post(rebuild_later, NULL);   // labels bound with a format (ring %, temps) are rebuilt
+}
+
+static void loc_cb(lv_event_t *e)
+{
+    int i = (int)lv_dropdown_get_selected(loc_dd);
+    copy_str(g_set.locale, sizeof g_set.locale, i == 0 ? "auto" : loc_at(i - 1)->code);
+    loc_changed(true);
+}
+
+static void cur_cb(lv_event_t *e)
+{
+    int i = (int)lv_dropdown_get_selected(cur_dd);
+    copy_str(g_set.currency, sizeof g_set.currency, i == 0 ? "auto" : loc_currency_at(i - 1)->iso);
+    loc_changed(false);
+}
+
+static void clk_cb(lv_event_t *e) { g_set.clock_style = (int)lv_dropdown_get_selected(clk_dd); loc_changed(false); }
+static void sec_cb(lv_event_t *e) { g_set.clock_seconds = lv_obj_has_state(sec_sw, LV_STATE_CHECKED); loc_changed(false); }
+static void date_cb(lv_event_t *e) { g_set.date_style = (int)lv_dropdown_get_selected(date_dd); loc_changed(false); }
+static void num_cb(lv_event_t *e) { g_set.number_style = (int)lv_dropdown_get_selected(num_dd); loc_changed(true); }
+static void temp_cb(lv_event_t *e) { g_set.temp_unit = (int)lv_dropdown_get_selected(temp_dd); loc_changed(true); }
+static void len_cb(lv_event_t *e) { g_set.length_unit = (int)lv_dropdown_get_selected(len_dd); loc_changed(false); }
+static void wt_cb(lv_event_t *e) { g_set.weight_unit = (int)lv_dropdown_get_selected(wt_dd); loc_changed(false); }
+
+static lv_obj_t *dropdown(lv_obj_t *r, int x, int w, const char *opts, uint32_t sel, lv_event_cb_t cb)
+{
+    lv_obj_t *dd = lv_dropdown_create(r);
+    lv_dropdown_set_options(dd, opts);
+    lv_dropdown_set_selected(dd, sel);
+    lv_obj_set_width(dd, w);
+    lv_obj_align(dd, LV_ALIGN_LEFT_MID, x, 0);
+    lv_obj_add_event_cb(dd, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return dd;
+}
 
 static void cam_cb(lv_event_t *e)
 {
@@ -192,6 +280,64 @@ void settings_create(lv_obj_t *parent)
     lv_obj_set_width(cam_dd, 240);
     lv_obj_align(cam_dd, LV_ALIGN_LEFT_MID, ctl_x, 0);
     lv_obj_add_event_cb(cam_dd, cam_cb, LV_EVENT_VALUE_CHANGED, NULL);
+
+    // locale: the region, then each thing it decides, overridable
+    {
+        static char opts[2048];
+        const locale_def_t *det = NULL;
+        for (int i = 0; i < loc_count(); i++) if (!strcmp(loc_at(i)->code, loc_detected())) det = loc_at(i);
+        size_t o = (size_t)snprintf(opts, sizeof opts, "automatic: %s", det ? det->name : loc_detected());
+        uint32_t sel = 0;
+        for (int i = 0; i < loc_count() && o < sizeof opts - 64; i++) {
+            o += (size_t)snprintf(opts + o, sizeof opts - o, "\n%s", loc_at(i)->name);
+            if (!strcmp(loc_at(i)->code, g_set.locale)) sel = (uint32_t)i + 1;
+        }
+        r = row(c, "Region", 50);
+        loc_dd = dropdown(r, ctl_x, narrow ? 240 : 320, opts, sel, loc_cb);
+
+        static char copts[1024];
+        o = (size_t)snprintf(copts, sizeof copts, "as the region and k2ctl say");
+        sel = 0;
+        for (int i = 0; i < loc_currency_count() && o < sizeof copts - 48; i++) {
+            const currency_def_t *cd = loc_currency_at(i);
+            o += (size_t)snprintf(copts + o, sizeof copts - o, "\n%s  %s", cd->iso, cd->name);
+            if (!strcasecmp(cd->iso, g_set.currency)) sel = (uint32_t)i + 1;
+        }
+        r = row(c, "Currency shown", 50);
+        cur_dd = dropdown(r, ctl_x, narrow ? 240 : 320, copts, sel, cur_cb);
+
+        r = row(c, "Clock (24-hour)", 50);
+        clk_dd = dropdown(r, ctl_x, 220, loc_style_names(2), (uint32_t)g_set.clock_style, clk_cb);
+        sec_sw = lv_switch_create(r);
+        lv_obj_set_size(sec_sw, 60, 32);
+        lv_obj_align(sec_sw, LV_ALIGN_LEFT_MID, ctl_x + 230, 0);
+        if (g_set.clock_seconds) lv_obj_add_state(sec_sw, LV_STATE_CHECKED);
+        lv_obj_add_event_cb(sec_sw, sec_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_t *sl = mk_label(r, F14, C_MUTED, "seconds");
+        lv_obj_align_to(sl, sec_sw, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+
+        r = row(c, "Date", 50);
+        date_dd = dropdown(r, ctl_x, 220, loc_style_names(1), (uint32_t)g_set.date_style, date_cb);
+        r = row(c, "Numbers", 50);
+        num_dd = dropdown(r, ctl_x, 220, loc_style_names(0), (uint32_t)g_set.number_style, num_cb);
+        r = row(c, "Temperatures", 50);
+        temp_dd = dropdown(r, ctl_x, 140, DEG "C\n" DEG "F", (uint32_t)g_set.temp_unit, temp_cb);
+        r = row(c, "Lengths", 50);
+        len_dd = dropdown(r, ctl_x, 140, "mm\ninches", (uint32_t)g_set.length_unit, len_cb);
+        r = row(c, "Weights", 50);
+        wt_dd = dropdown(r, ctl_x, 140, "grams\nounces", (uint32_t)g_set.weight_unit, wt_cb);
+    }
+
+    r = row(c, "Finish tune", 50);
+    tune_dd = dropdown(r, ctl_x, 200, "loading...", 0, tune_cb);
+    tune_play = mk_btn(r, LV_SYMBOL_AUDIO, "Play", BTN_NORMAL);
+    lv_obj_set_size(tune_play, 90, 40);
+    lv_obj_set_style_text_font(tune_play, F14, 0);
+    lv_obj_align(tune_play, LV_ALIGN_LEFT_MID, ctl_x + 210, 0);
+    lv_obj_add_event_cb(tune_play, tune_play_cb, LV_EVENT_CLICKED, NULL);
+    set_enabled(tune_dd, false);
+    set_enabled(tune_play, false);
+    k2core_tunes(tunes_cb, NULL);
 
     r = row(c, "Touch fixes", narrow ? 100 : 50);
     sw_swap = switch_in(r, ctl_x, "swap XY", g_set.touch_swap_xy);

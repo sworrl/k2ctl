@@ -12,3 +12,5 @@ deploy/local.env
 os/build/
 os/*/bin/
 os/*/build/
+os/core/tools/k2tone/k2tone
+dist/

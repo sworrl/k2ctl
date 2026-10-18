@@ -11,6 +11,7 @@ import ModelCard from './components/ModelCard'
 import Guard from './components/Guard'
 import ChamberCard from './components/ChamberCard'
 import LibraryCard from './components/LibraryCard'
+import ShareCard from './components/ShareCard'
 import Backdrop from './components/Backdrop'
 import { fxInfo, setFx, type Fx } from './tier'
 import SlotDialog from './components/SlotDialog'
@@ -44,7 +45,9 @@ export default function App() {
           </div>
           <div className="hero-state" data-state={status ? (online ? jobState : 'offline') : 'nolink'}>
             <span className="word">{status ? (online ? jobState : 'offline') : 'no link'}</span>
-            {jobState === 'printing' && status && <span className="hero-pct">{status.job.progress.toFixed(0)}<small>%</small></span>}
+            {jobState === 'printing' && status && !status.stage?.setup && <span className="hero-pct">{status.job.progress.toFixed(0)}<small>%</small></span>}
+            {online && status?.stage && status.stage.group !== 'idle' && status.stage.group !== 'printing' &&
+              <span className="hero-stage" data-group={status.stage.group} title={status.stage.detail || ''}>{status.stage.text}</span>}
           </div>
           <span className="pill quiet hide-sm" title="Moonraker / device socket / live updates">
             <i className={`dot ${status?.sources.moonraker ? 'on' : ''}`} /> Moonraker
@@ -70,6 +73,7 @@ export default function App() {
           <Guard name="Fans" className="span-6"><FansCard status={status} className="span-6" /></Guard>
           <Guard name="CFS" className="span-12"><CfsCard status={status} className="span-12" onPick={(box, slot) => setEditing({ box, slot })} /></Guard>
           <Guard name="Library" className="span-12"><LibraryCard jobState={jobState} className="span-12" /></Guard>
+          <Guard name="Share" className="span-12"><ShareCard className="span-12" /></Guard>
           {(status.errors ?? []).length > 0 && (
             <div className="card span-12"><h2>Device errors</h2><div className="errors">{(status.errors ?? []).map((e, i) => <div key={i}>{e}</div>)}</div></div>
           )}

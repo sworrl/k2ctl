@@ -46,6 +46,22 @@ func TestNormalizeOffer(t *testing.T) {
 	if _, err := normalizeOffer("v=0\r\nm=video 9 RTP/AVP 100\r\na=rtpmap:100 VP8/90000\r\n"); err != errNoH264 {
 		t.Fatalf("VP8-only offer: %v", err)
 	}
+	// Creality Print 7.3 strips non-H264 a=rtpmap/fmtp/rtcp-fb lines from its WebKit offer
+	// but leaves every original payload type number on the m=video line.
+	mangled := "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n" +
+		"m=video 9 UDP/TLS/RTP/SAVPF 96 97 98 100 101\r\n" +
+		"c=IN IP4 0.0.0.0\r\n" +
+		"a=rtpmap:100 H264/90000\r\n" +
+		"a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n" +
+		"a=rtcp-fb:96 nack\r\n" +
+		"a=rtcp-fb:100 nack\r\n"
+	norm, err := normalizeOffer(mangled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(norm, "m=video 9 UDP/TLS/RTP/SAVPF 100\r\n") || strings.Contains(norm, "a=rtcp-fb:96") {
+		t.Fatalf("mangled m=video not cleaned:\n%s", norm)
+	}
 }
 
 // --- integration with a pion client over loopback ---

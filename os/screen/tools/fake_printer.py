@@ -24,6 +24,14 @@ ap.add_argument("--no-k2core", action="store_true", help="answer as if k2core is
 ap.add_argument("--start", type=float, default=0.46, help="progress of the running print at start")
 ap.add_argument("--done", action="store_true",
                 help="the job has completed (100 %%) with two k2core faults from its end; k2core_print_start starts it again")
+ap.add_argument("--real-k2core", action="store_true",
+                help="forward server.extensions.request for agent k2core to a real k2core that connects as an "
+                     "agent (os/core, run with a config pointing at this port), like Moonraker does")
+ap.add_argument("--idle", action="store_true",
+                help="no job running (standby): the heat-and-unclog screen has its full controls; the nozzle heats and cools for real-ish")
+ap.add_argument("--emptyhead", action="store_true",
+                help="a print k2core did not start, paused by k2core for an empty toolhead (fault 9010, empty_head); "
+                     "k2core_print_load_resume loads T1A and resumes")
 args = ap.parse_args()
 ROOT = os.path.abspath(args.samples)
 JOB = "falcon_vase.gcode"
@@ -46,8 +54,17 @@ FAULTS = [
     {"id": "f-%d-2" % int(ENDED * 1000), "time": iso(ENDED - 3600), "code": 2843, "key": "key843", "source": "box",
      "severity": "warning", "message": "CFS: RFID read error.", "raw_msg": "", "values": [1, "B"],
      "printing": True, "action": "none", "acknowledged": False},
-] if args.done else []
+] if args.done else [
+    {"id": "f-%d-9" % int(T0 * 1000), "time": iso(T0 - 5), "code": 9010, "key": "", "source": "k2core",
+     "severity": "error", "message": "No filament in the toolhead: load T1A and resume", "raw_msg": "", "values": ["T1A", JOB],
+     "printing": True, "action": "k2core_paused", "acknowledged": False},
+] if args.emptyhead else []
+# --emptyhead: k2core_status.empty_head and the print state it drives
+EH = {"active": bool(args.emptyhead), "slot": "T1A", "file": "falcon_vase.gcode", "stage": "paused", "error": "",
+      "fault_id": "f-%d-9" % int(T0 * 1000), "method": "k2core_print_load_resume", "pstate": "paused"}
 CLIENTS = []          # (sock, lock) of every websocket, for k2core events
+CALLS = []            # k2core agent calls (method, arguments) since the last fake_calls
+AGENT = {}            # --real-k2core: the connected agent's sock, lock and pending replies
 
 # ---- the running job: byte offset -> toolhead position, from the gcode itself ----
 track_off, track_pos = [], []
@@ -68,6 +85,10 @@ for line in data.split(b"\n"):
 
 
 def job_state():
+    if args.idle:
+        return UC["pstate"]
+    if args.emptyhead:
+        return EH["pstate"]
     return "complete" if args.done and not RESTARTED[0] else "printing"
 
 
@@ -98,11 +119,15 @@ def job_status():
         "virtual_sdcard": {"progress": p, "file_position": fp, "file_size": SIZE, "is_active": job_state() == "printing"},
         "display_status": {"progress": p, "message": None},
         "motion_report": {"live_position": [lx, ly, lz, 0], "live_velocity": 180.0},
-        "toolhead": {"homed_axes": "xyz"},
+        "toolhead": {"homed_axes": UC["homed"] if args.idle else "xyz"},
         "gcode_move": {"speed_factor": 1.0, "extrude_factor": 1.0},
-        "extruder": {"temperature": 219.6 + 0.4 * ((t * 7) % 2 - 1), "target": 220, "power": 0.42},
+        "extruder": uc_extruder() if args.idle else {"temperature": 219.6 + 0.4 * ((t * 7) % 2 - 1), "target": 220, "power": 0.42},
         "heater_bed": {"temperature": 59.8, "target": 60, "power": 0.18},
         "fan": {"speed": 0.6},
+        # the filament path: the toolhead's switch, the box module's flags, the spool holder
+        "filament_switch_sensor filament_sensor": {"filament_detected": PATH["detected"], "enabled": False},
+        "box": {"enable": PATH["cfs_enable"], "filament": 1 if PATH["detected"] else 0},
+        "filament_rack": {"material_type": PATH["rack_code"], "color_value": "0" + PATH["rack_color"], "vender": "-1"},
         "temperature_sensor chamber_temp": {"temperature": 38.4},
     }
 
@@ -224,11 +249,25 @@ class Moon(BaseHTTPRequestHandler):
                 if op != 1: continue
                 req = json.loads(d)
                 meth, pid, params = req.get("method"), req.get("id"), req.get("params") or {}
+                if meth is None:
+                    # a reply from the agent to a request we forwarded
+                    w = AGENT.get("pending", {}).pop(pid, None)
+                    if w:
+                        w["reply"] = req
+                        w["ev"].set()
+                    continue
+                if agent_side(sock, lock, meth, pid, params):
+                    continue
                 if meth.startswith("printer.print") or meth == "printer.gcode.script" or (
                         meth == "server.extensions.request" and params.get("method") != "k2core_status"):
                     print("call", meth, json.dumps(params), flush=True)
                 res = "ok"
-                if meth == "server.connection.identify": res = {"connection_id": 1}
+                if meth == "server.connection.identify":
+                    res = {"connection_id": 1}
+                    if params.get("type") == "agent" and args.real_k2core:
+                        AGENT.update(sock=sock, lock=lock, pending={}, name=params.get("client_name"))
+                        if (sock, lock) in CLIENTS: CLIENTS.remove((sock, lock))
+                        print("agent", params.get("client_name"), "connected", flush=True)
                 elif meth == "server.info": res = {"klippy_connected": True, "klippy_state": "ready"}
                 elif meth == "printer.objects.subscribe":
                     res = {"eventtime": time.time(), "status": job_status()}
@@ -246,7 +285,27 @@ class Moon(BaseHTTPRequestHandler):
                     if args.no_k2core or params.get("agent") != "k2core":
                         ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "error": {"code": 404, "message": f"Agent {params.get('agent')} not found"}}))
                         continue
-                    res = k2core(params.get("method"), params.get("arguments") or {})
+                    km = params.get("method") or ""
+                    if km == "fake_calls":
+                        # the sim's check that a tap reached k2core: every agent call since the last ask
+                        with UC_LOCK:
+                            res, CALLS[:] = list(CALLS), []
+                        ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "result": res}))
+                        continue
+                    if km != "k2core_status" and not km.startswith("fake_"):
+                        with UC_LOCK:
+                            CALLS.append({"method": km, "arguments": params.get("arguments")})
+                    if km.startswith("k2core_unclog_") and UC["hang_next"]:
+                        UC["hang_next"] = False
+                        print("fake: not answering", km, flush=True)
+                        continue
+                    if args.real_k2core and not km.startswith("fake_"):
+                        threading.Thread(target=forward, args=(sock, lock, pid, km, params.get("arguments")), daemon=True).start()
+                        continue
+                    res = k2core(km, params.get("arguments") or {})
+                    if isinstance(res, dict) and "__error__" in res:
+                        ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "error": res["__error__"]}))
+                        continue
                 elif meth.startswith("k2core_"):
                     ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "error": {"code": -32601, "message": f"Method not found: {meth}"}}))
                     continue
@@ -256,6 +315,108 @@ class Moon(BaseHTTPRequestHandler):
         alive[0] = False
         if (sock, lock) in CLIENTS: CLIENTS.remove((sock, lock))
         self.close_connection = True
+
+
+# ---- --real-k2core: the Moonraker side of an agent (extensions component) ----
+FWD_ID = [1 << 40]   # Moonraker uses id(future), a large number
+
+
+def forward(sock, lock, pid, method, arguments):
+    """server.extensions.request -> a JSON-RPC request on the agent's socket, its reply back."""
+    if not AGENT.get("sock"):
+        ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "error": {"code": 503, "message": "Agent k2core not connected"}}))
+        return
+    FWD_ID[0] += 1
+    fid = FWD_ID[0]
+    w = {"ev": threading.Event(), "reply": None}
+    AGENT["pending"][fid] = w
+    msg = {"jsonrpc": "2.0", "method": method, "id": fid}
+    if arguments:
+        msg["params"] = arguments
+    try:
+        ws_send(AGENT["sock"], AGENT["lock"], json.dumps(msg))
+    except OSError:
+        pass
+    if not w["ev"].wait(30):
+        AGENT["pending"].pop(fid, None)
+        print("agent", method, "no reply in 30 s", flush=True)
+        return              # Moonraker would keep waiting; the screen must time out by itself
+    r = w["reply"]
+    out = {"jsonrpc": "2.0", "id": pid}
+    if r.get("error"):
+        out["error"] = r["error"]
+    else:
+        out["result"] = r.get("result")
+    if method != "k2core_status":
+        print("agent reply", method, json.dumps(out.get("error") or out.get("result"))[:200], flush=True)
+    ws_send(sock, lock, json.dumps(out))
+
+
+def agent_side(sock, lock, meth, pid, params):
+    """Requests the agent itself makes. Returns True when handled."""
+    if not (args.real_k2core and AGENT.get("sock") is sock):
+        return False
+    res = "ok"
+    if meth == "connection.register_remote_method":
+        # the stock K2 Moonraker answers this way (os/core/internal/moon/client.go)
+        ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "error": {"code": -32601, "message": "Method not found"}}))
+        return True
+    if meth == "connection.send_event":
+        ev = {"agent": AGENT.get("name") or "k2core", "event": params.get("event"), "data": params.get("data")}
+        msg = json.dumps({"jsonrpc": "2.0", "method": "notify_agent_event", "params": [ev]})
+        for s2, l2 in list(CLIENTS):
+            try:
+                ws_send(s2, l2, msg)
+            except OSError:
+                pass
+        return True
+    if meth == "server.info":
+        res = {"klippy_connected": True, "klippy_state": "ready"}
+    elif meth == "printer.objects.list":
+        res = {"objects": list(job_status().keys()) + ["output_pin fan0"]}
+    elif meth in ("printer.objects.subscribe", "printer.objects.query"):
+        st = job_status()
+        st["output_pin fan0"] = {"value": 1.0 if UC["fan"] else 0.0}
+        res = {"eventtime": time.time(), "status": st}
+        if meth == "printer.objects.subscribe" and not AGENT.get("pushing"):
+            AGENT["pushing"] = True
+
+            def push():
+                while AGENT.get("sock") is sock:
+                    time.sleep(0.25)
+                    st = job_status()
+                    st["output_pin fan0"] = {"value": 1.0 if UC["fan"] else 0.0}
+                    try:
+                        ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "method": "notify_status_update", "params": [st, time.time()]}))
+                    except OSError:
+                        return
+            threading.Thread(target=push, daemon=True).start()
+    elif meth == "printer.gcode.script":
+        script = params.get("script", "")
+        print("agent gcode", json.dumps(script), flush=True)
+        for line in script.splitlines():
+            w = line.split()
+            if not w:
+                continue
+            if w[0] == "M104":
+                uc_heat(float(next((x[1:] for x in w if x.startswith("S")), 0)))
+            elif w[0] == "G28":
+                time.sleep(1)
+                UC["homed"] = "xyz"
+            elif w[0] in ("M84", "M18"):
+                UC["homed"] = ""
+            elif w[0] == "SET_PIN" and "PIN=fan0" in line:
+                UC["fan"] = float(next((x[6:] for x in w if x.startswith("VALUE=")), 0)) > 0
+            elif w[0] == "G1" and any(x.startswith("E") for x in w):
+                e = float(next(x[1:] for x in w if x.startswith("E")))
+                f = float(next((x[1:] for x in w if x.startswith("F")), 180)) / 60
+                time.sleep(min(abs(e) / max(f, 0.1), 5) / 4)
+    elif meth.startswith("printer.print."):
+        pass
+    else:
+        res = {}
+    ws_send(sock, lock, json.dumps({"jsonrpc": "2.0", "id": pid, "result": res}))
+    return True
 
 
 def k2core_event(event, data):
@@ -268,6 +429,49 @@ def k2core_event(event, data):
 
 
 # ---- k2core (os/core/API.md shapes) ----
+# the filament path and k2core's load/unload (k2core_status.cfs_op), so the loading guide can
+# be walked on the desktop: a load takes 6 s and ends with filament at the toolhead, an
+# unload 4 s and ends with it gone
+PATH = {"detected": not args.emptyhead, "cfs_enable": 1, "rack_code": "-1", "rack_color": "5d7188"}
+CFS_OP = {"running": False, "action": "", "slot": "", "step": "", "stage": "", "error": "", "steps": []}
+
+
+def push_status():
+    msg = json.dumps({"jsonrpc": "2.0", "method": "notify_status_update", "params": [job_status(), time.time()]})
+    for sock, lock in list(CLIENTS):
+        try:
+            ws_send(sock, lock, msg)
+        except OSError:
+            pass
+
+
+def cfs_op_run(action, box, then=None):
+    steps = ["LOAD_MATERIAL"] if action == "load" and box == 0 else \
+        ["QUIT_MATERIAL"] if action == "unload" and box == 0 else \
+        ["BOX_QUIT_MATERIAL"] if action == "unload" else \
+        ["BOX_LOAD_MATERIAL_HEATING", "BOX_LOAD_MATERIAL_CUT_MATERIAL", "BOX_LOAD_MATERIAL_RETRUDE_MATERIAL",
+         "BOX_LOAD_MATERIAL_EXTRUDE_MATERIAL TNN=T1A", "BOX_LOAD_MATERIAL_MATERIAL_FLUSH TNN=T1A", "BOX_LOAD_MATERIAL_END"]
+    CFS_OP.update(running=True, action=action, slot="rack" if box == 0 else "T1A", step=steps[0], stage="running", error="", steps=steps)
+    k2core_event("state", {"reason": "cfs_op", "status": k2core("k2core_status", {})})
+    per = (6.0 if action == "load" else 4.0) / len(steps)
+
+    def advance(i):
+        if not CFS_OP["running"]:
+            return
+        if i < len(steps):
+            CFS_OP["step"] = steps[i]
+            k2core_event("state", {"reason": "cfs_op", "status": k2core("k2core_status", {})})
+            threading.Timer(per, advance, (i + 1,)).start()
+            return
+        CFS_OP.update(running=False, step="", stage="done")
+        PATH["detected"] = action == "load"
+        if then:
+            then()
+        push_status()
+        k2core_event("state", {"reason": "cfs_op", "status": k2core("k2core_status", {})})
+    threading.Timer(per, advance, (1,)).start()
+
+
 def k2core(method, a):
     if method == "k2core_status":
         return {"version": "0.1.0", "klippy_state": "ready", "hook_installed": False,
@@ -281,13 +485,34 @@ def k2core(method, a):
                                               "color": "#22d3ee", "vendor": "Falcon", "remain": "72", "loaded": True}]}],
                         "rack": {"material_code": "001001", "color": "#1a1a1a", "vendor": "-1"}},
                 "chamber": {"temp_c": 38.4, "target_c": 0, "fan_target_c": 35}, "faults": [f for f in FAULTS if not f["acknowledged"]],
-                "power_loss": {"pending": False, "filename": "", "resume_supported": False}, "confirms": []}
+                "power_loss": {"pending": False, "filename": "", "resume_supported": False}, "confirms": [],
+                "cfs_op": dict(CFS_OP), "unclog": uc_status(),
+                "empty_head": {k: v for k, v in EH.items() if k != "pstate"},
+                "toolhead": {"filament": PATH["detected"], "sensor_enabled": False, "slot": "T1A" if PATH["detected"] and args.emptyhead else ""}}
     if method == "k2core_print_start":
         if args.done and not RESTARTED[0]:
             # the faults of the finished job stay active in k2core; the screen should stop showing them
             RESTARTED[0] = time.time()
             threading.Timer(0.3, lambda: k2core_event("state", {"reason": "print_state", "status": k2core("k2core_status", {})})).start()
         return {"started": True, "filename": a.get("filename"), "mode": "macro", "steps": ["start"], "problems": []}
+    if method == "k2core_print_load_resume":
+        if job_state() != "paused":
+            return {"__error__": {"code": 409, "message": "only while a print is paused"}}
+        if CFS_OP["running"]:
+            return {"__error__": {"code": 409, "message": "busy: a print start, load or unload is running"}}
+        EH["stage"] = "loading"
+
+        def resumed():
+            EH.update(active=False, stage="", pstate="printing")
+            for f in FAULTS:
+                if f["code"] == 9010:
+                    f["acknowledged"] = True
+            push_status()
+            k2core_event("state", {"reason": "empty_head", "status": k2core("k2core_status", {})})
+        cfs_op_run("load", 1, resumed)
+        return {"started": True, "action": "load", "slot": a.get("slot") or EH["slot"], "steps": CFS_OP["steps"], "resume_after": True}
+    if method == "k2core_print_cancel":
+        return {"cancelled": True, "what": "print", "state": job_state(), "heaters_off_after_s": 60}
     if method == "k2core_fault_clear":
         n = 0
         for f in FAULTS:
@@ -298,7 +523,355 @@ def k2core(method, a):
             threading.Timer(0.2, lambda: k2core_event("state", {"reason": "fault_cleared", "status": k2core("k2core_status", {})})).start()
         return {"cleared": n}
     if method == "k2core_cfs_action":
+        act, box = a.get("action"), int(a.get("box", 0))
+        if act in ("load", "unload"):
+            if CFS_OP["running"]:
+                return {"__error__": {"code": 409, "message": "busy: a print start, load or unload is running"}}
+            cfs_op_run(act, box)
+            return {"started": True, "action": act, "slot": CFS_OP["slot"], "steps": CFS_OP["steps"]}
+        if act == "cancel":
+            CFS_OP.update(running=False, step="", stage="aborted", error="aborted")
+            k2core_event("state", {"reason": "cfs_op", "status": k2core("k2core_status", {})})
+            return {"ok": True}
+        if act in ("enable", "disable"):
+            PATH["cfs_enable"] = 1 if act == "enable" else 0
+            push_status()
+            return {"ok": True, "sent": ["BOX_ENABLE_CFS_PRINT ENABLE=%d" % PATH["cfs_enable"]]}
         return {"ok": True, "sent": []}
+    if method.startswith("k2core_unclog_") and UC["fail_next"]:
+        e, UC["fail_next"] = UC["fail_next"], None
+        return {"__error__": e}
+    if method.startswith("k2core_unclog_") or method in ("fake_print_state", "fake_set"):
+        return uc_method(method, a)
+    if method == "k2core_tunes":
+        return {"names": ["axelf", "boingo", "charge", "done", "encounters", "granvals", "ode", "tetris", "wahwah", "williamtell", "zarathustra"],
+                "complete": SOUND["complete_tune"], "tunes": {}}
+    if method == "k2core_sound":
+        SOUND.update({k: v for k, v in a.items() if k in ("complete_tune", "on_complete", "on_fault", "enabled")})
+        return {"ok": True, "sound": SOUND}
+    if method == "k2core_beep":
+        return {"ok": True, "tune": a.get("tune", "")}
+    return {"ok": True}
+
+
+SOUND = {"enabled": True, "on_fault": True, "on_complete": True, "complete_tune": "done"}
+
+
+# ---- k2core heat and unclog (k2core_status.unclog, k2core_unclog_*) ----
+# The nozzle heats at about 12 C/s and cools at 3 C/s (8 with the part fan); jogs and routines
+# run on timers and report steps, progress and prompts the way k2core does.
+UC_MATS = [{"name": "PLA", "hot_c": 210, "pull_c": 90, "slow_mm_s": 2}, {"name": "PETG", "hot_c": 240, "pull_c": 110, "slow_mm_s": 2},
+           {"name": "ABS/ASA", "hot_c": 250, "pull_c": 130, "slow_mm_s": 2}, {"name": "PC", "hot_c": 270, "pull_c": 150, "slow_mm_s": 1.5},
+           {"name": "Nylon", "hot_c": 250, "pull_c": 140, "slow_mm_s": 1.5}, {"name": "TPU", "hot_c": 230, "pull_c": 0, "slow_mm_s": 0.8}]
+UC = {"temp": 31.0, "target": 0.0, "at": time.time(), "fan": False, "homed": "", "pstate": "standby", "armed_at": 0.0,
+      "op": {"state": "idle", "kind": "", "name": "", "material": "", "step": "", "steps": [], "progress": 0, "detail": "",
+             "prompt": None, "error": "", "moved_mm": 0, "fan_on": False, "slipping": False, "offer": []},
+      "gen": 0, "answer": None, "seq": 0,
+      # test switches (fake_* methods): pull out slips; the next k2core call fails or is never answered
+      "slip": False, "fail_next": None, "hang_next": False}
+UC_LOCK = threading.RLock()
+
+
+def uc_temp():
+    with UC_LOCK:
+        now = time.time()
+        dt, UC["at"] = now - UC["at"], now
+        t, tg = UC["temp"], UC["target"]
+        if tg > t:
+            t = min(tg, t + 12 * dt)
+        else:
+            t = max(max(tg, 26), t - (8 if UC["fan"] else 3) * dt)
+        UC["temp"] = t
+        return t
+
+
+def uc_extruder():
+    t = uc_temp()
+    return {"temperature": round(t, 1), "target": UC["target"], "power": 0.6 if UC["target"] > t + 2 else (0.3 if UC["target"] > 0 else 0),
+            "can_extrude": t >= 170}
+
+
+def uc_status():
+    t = uc_temp()
+    with UC_LOCK:
+        op = dict(UC["op"])
+        left = None
+        if UC["armed_at"] and UC["target"] > 0:
+            left = max(0, int(15 * 60 - (time.time() - UC["armed_at"])))
+        allowed = {"printing": "none", "paused": "heat_jog"}.get(UC["pstate"], "all")
+        return {"op": op, "nozzle": {"temp_c": round(t, 1), "target_c": UC["target"], "min_extrude_c": 170, "max_c": 350, "can_extrude": t >= 170},
+                "slip_mm": 60, "unlock_warn_c": 50, "cool_down_c": 60,
+                "filament": PATH["detected"], "homed": UC["homed"] == "xyz", "allowed": allowed, "idle_off_min": 15, "idle_off_s": left,
+                "materials": UC_MATS, "part_fan": 1.0 if UC["fan"] else 0.0, "routines": ["pull_out", "purge", "cold_pull", "cut", "cool_down"]}
+
+
+def uc_push():
+    k2core_event("state", {"reason": "unclog", "status": k2core("k2core_status", {})})
+    push_status()
+
+
+def uc_err(code, msg):
+    return {"__error__": {"code": code, "message": msg}}
+
+
+def uc_heat(c):
+    with UC_LOCK:
+        UC["target"] = float(c)
+        UC["armed_at"] = time.time() if c > 0 else 0.0
+
+
+def uc_run(kind, name, material, steps, body):
+    with UC_LOCK:
+        UC["gen"] += 1
+        gen = UC["gen"]
+        UC["op"] = {"state": "running", "kind": kind, "name": name, "material": material, "step": steps[0], "steps": steps,
+                    "progress": 0, "detail": "", "prompt": None, "error": "", "moved_mm": 0, "fan_on": False,
+                    "slipping": False, "offer": []}
+        UC["answer"] = None
+
+    class Stop(Exception):
+        pass
+
+    class Slip(Exception):
+        pass
+
+    def alive():
+        if UC["gen"] != gen:
+            raise Stop()
+
+    def step(n, detail="", progress=None):
+        alive()
+        with UC_LOCK:
+            UC["op"].update(step=n, detail=detail)
+            if progress is not None:
+                UC["op"]["progress"] = progress
+        uc_push()
+
+    def sleep(sec):
+        end = time.time() + sec
+        while time.time() < end:
+            alive()
+            time.sleep(0.1)
+
+    def prompt(text, buttons, waiting):
+        with UC_LOCK:
+            UC["seq"] += 1
+            UC["op"]["prompt"] = {"id": "p-%d" % UC["seq"], "text": text, "buttons": buttons, "waiting": waiting}
+            UC["answer"] = None
+        uc_push()
+        if not waiting:
+            return None
+        while True:
+            alive()
+            if UC["answer"]:
+                with UC_LOCK:
+                    UC["op"]["prompt"] = None
+                uc_push()
+                return UC["answer"]
+            time.sleep(0.1)
+
+    def heat_wait(c, p0, p1):
+        uc_heat(c)
+        while uc_temp() < c - 3:
+            step("heat", "heating to %d C: nozzle %d C" % (c, uc_temp()), p0 + (p1 - p0) * uc_temp() / c)
+            sleep(0.5)
+
+    def fan(on):
+        with UC_LOCK:
+            UC["fan"] = on
+            UC["op"]["fan_on"] = on
+
+    def runner():
+        try:
+            body(step, sleep, prompt, heat_wait, fan)
+            with UC_LOCK:
+                UC["op"].update(state="done", step="", progress=1, prompt=None)
+        except Stop:
+            pass
+        except Exception as e:
+            if str(e) != "slip":
+                raise
+            # k2core: ErrSlipping ends pull out as failed and offers unlock and the hand guide
+            with UC_LOCK:
+                UC["op"].update(state="failed", prompt=None, slipping=True, offer=["unlock_head", "hand_guide"],
+                                error="extruder slipping: the toolhead sensor still sees filament after 60 mm of retract; "
+                                      "the gears turn but the filament does not move. Unlock the head and clear it by hand")
+        fan(False)
+        uc_push()
+    threading.Thread(target=runner, daemon=True).start()
+    uc_push()
+
+
+def uc_routine(name, mat):
+    hot, pull = mat["hot_c"], mat["pull_c"]
+    if name == "pull_out":
+        def body(step, sleep, prompt, heat_wait, fan):
+            heat_wait(hot, 0, 0.15)
+            step("push", "5 mm", 0.18)
+            sleep(1.5)
+            while True:
+                step("pull", "", 0.2)
+                prompt("Pull the filament gently from the top while it backs out.", ["done", "cancel"], False)
+                for i in range(1, 9):
+                    sleep(0.6)
+                    if UC["slip"] and i == 6:
+                        raise Exception("slip")
+                    if i == 4 and not UC["slip"]:
+                        PATH["detected"] = False
+                    with UC_LOCK:
+                        UC["op"]["moved_mm"] = -10 * i
+                    step("pull", "%d mm, sensor clear at 40 mm" % (10 * i) if i >= 4 else "%d of 150 mm" % (10 * i), 0.2 + 0.7 * i / 8)
+                step("check", "", 0.95)
+                if prompt("Is the filament out of the toolhead?", ["done", "again", "cancel"], True) != "again":
+                    return
+        return ["heat", "push", "pull", "check"], body
+    if name == "cold_pull":
+        def body(step, sleep, prompt, heat_wait, fan):
+            heat_wait(hot, 0, 0.2)
+            step("push", "10 mm", 0.25)
+            sleep(2)
+            uc_heat(pull)
+            fan(True)
+            while uc_temp() > pull:
+                step("cool", "cooling to %d C: nozzle %d C" % (pull, uc_temp()), 0.3 + 0.3 * (hot - uc_temp()) / max(1, hot - pull))
+                sleep(0.5)
+            fan(False)
+            step("pull", "50 mm", 0.7)
+            prompt("Pull firmly now.", ["cancel"], False)
+            sleep(2)
+            step("check", "", 0.95)
+            prompt("Did the filament come out with a clean tip?", ["done", "again", "cancel"], True)
+            uc_heat(0)
+        return ["heat", "push", "cool", "pull", "check"], body
+    if name == "purge":
+        def body(step, sleep, prompt, heat_wait, fan):
+            step("chute", "moving to the purge chute", 0.05)
+            sleep(1)
+            heat_wait(hot, 0.1, 0.2)
+            for i in range(1, 11):
+                step("purge", "%d of 50 mm" % (5 * i), 0.2 + 0.07 * i)
+                sleep(0.5)
+            step("wipe", "", 0.95)
+            sleep(1)
+        return ["chute", "heat", "purge", "wipe"], body
+    if name == "cut":
+        def body(step, sleep, prompt, heat_wait, fan):
+            step("confirm", "")
+            if prompt("Move the head to the cutter and cut the filament?", ["cut", "cancel"], True) != "cut":
+                return
+            step("cut", "moving to the cutter", 0.5)
+            sleep(2)
+        return ["confirm", "cut"], body
+
+    def body(step, sleep, prompt, heat_wait, fan):
+        uc_heat(0)
+        fan(True)
+        while uc_temp() >= 60:
+            step("cool", "until under 60 C: nozzle %d C" % uc_temp(), 0.1 + 0.8 * (1 - (uc_temp() - 60) / 200))
+            sleep(0.5)
+        step("fan_off", "", 1)
+        fan(False)
+    return ["fan", "cool", "fan_off"], body
+
+
+def uc_method(method, a):
+    st = UC["pstate"]
+    running = UC["op"]["state"] == "running"
+    if method == "fake_print_state":
+        UC["pstate"] = a.get("state", "standby")
+        uc_push()
+        return {"ok": True}
+    if method == "fake_set":
+        # test switches: {"slip": true}, {"fail_next": {"code": 409, "message": "..."}}, {"hang_next": true},
+        # {"filament": true}
+        for k in ("slip", "fail_next", "hang_next"):
+            if k in a:
+                UC[k] = a[k]
+        if "filament" in a:
+            PATH["detected"] = bool(a["filament"])
+        uc_push()
+        return {"ok": True}
+    if method == "k2core_unclog_unlock":
+        if st in ("printing", "paused"):
+            return uc_err(409, "not while a print is %s: the head would lose its position" % st)
+        if not a.get("confirm"):
+            return uc_err(400, "confirm must be true")
+        if running:
+            return uc_err(409, "another heat-and-unclog operation is running: stop it first")
+        UC["homed"] = ""
+        uc_push()
+        res = {"ok": True, "homed": False, "nozzle_c": round(uc_temp())}
+        if uc_temp() >= 50:
+            res["warning"] = "the nozzle is %d C: do not touch the hotend until it is under 50 C" % uc_temp()
+        return res
+    if method == "k2core_unclog_heat":
+        if st == "printing":
+            return uc_err(409, "not while printing")
+        c = a.get("temp_c")
+        if c is None:
+            m = next((m for m in UC_MATS if m["name"].lower() == str(a.get("material", "")).lower()), None)
+            if not m:
+                return uc_err(400, "unknown material")
+            c = m["hot_c"]
+        c = min(float(c), 350.0)
+        uc_heat(c)
+        uc_push()
+        return {"ok": True, "target_c": c, "clamped": False}
+    if method in ("k2core_unclog_stop", "k2core_unclog_cancel"):
+        with UC_LOCK:
+            if UC["op"]["state"] == "running":
+                UC["gen"] += 1
+                UC["op"].update(state="cancelled", error="stopped: " + method, prompt=None, fan_on=False)
+                UC["fan"] = False
+        uc_push()
+        return {"stopping": True}
+    if method == "k2core_unclog_answer":
+        if a.get("answer") == "cancel":
+            return uc_method("k2core_unclog_cancel", {})
+        UC["answer"] = a.get("answer")
+        return {"ok": True}
+    if st == "printing":
+        return uc_err(409, "not while printing")
+    if running:
+        return uc_err(409, "another heat-and-unclog operation is running: stop it first")
+    if method == "k2core_unclog_jog":
+        if uc_temp() < 170:
+            return uc_err(409, "nozzle is %d C: heat to 170 C first (min_extrude_temp)" % uc_temp())
+        mm, sp = float(a.get("mm", 10)), float(a.get("speed", 3))
+
+        def body(step, sleep, prompt, heat_wait, fan):
+            done = 0.0
+            while done < mm:
+                d = min(sp * 5, mm - done)
+                sleep(d / sp / 4)          # 4x quicker than the real thing
+                done += d
+                step(a["action"], "%d of %d mm" % (done, mm), done / mm)
+        uc_run("jog", a["action"], "", [a["action"]], body)
+        return {"started": True, "mm": mm, "speed": sp, "segments": int((mm + sp * 5 - 0.01) // (sp * 5))}
+    if method == "k2core_unclog_move":
+        if st == "paused" and a.get("to") != "purge":
+            return uc_err(409, "while paused only heat, extruder jogs and the purge chute are allowed")
+        if UC["homed"] != "xyz":
+            return uc_err(409, "the printer is not homed: home it first")
+        uc_run("move", a.get("to"), "", [a.get("to")], lambda step, sleep, *r: sleep(1.5))
+        return {"started": True, "to": a.get("to")}
+    if st == "paused":
+        return uc_err(409, "while paused only heat, extruder jogs and the purge chute are allowed")
+    if method == "k2core_unclog_home":
+        def body(step, sleep, *r):
+            sleep(3)
+            UC["homed"] = "xyz"
+        uc_run("home", "home", "", ["home"], body)
+        return {"started": True}
+    if method == "k2core_unclog_routine":
+        m = next((m for m in UC_MATS if m["name"].lower() == str(a.get("material", "PLA")).lower()), UC_MATS[0])
+        if a.get("name") == "cold_pull" and not m["pull_c"]:
+            return uc_err(400, "%s has no cold pull (it stretches): use pull out" % m["name"])
+        if a.get("name") in ("purge", "cut") and UC["homed"] != "xyz":
+            return uc_err(409, "the printer is not homed: home it first")
+        steps, body = uc_routine(a.get("name"), m)
+        uc_run("routine", a.get("name"), m["name"], steps, body)
+        return {"started": True, "name": a.get("name"), "material": m["name"], "steps": steps}
     return {"ok": True}
 
 
@@ -338,6 +911,15 @@ def jobs():
                                    "price_kg": price, "cost": fc, "source": "gcode"}],
                     "meter": {"secs": h * 3600, "bed_duty_s": 0, "hot_duty_s": 0},
                     "g": g, "kwh": kwh, "filament_cost": fc, "energy_cost": ec, "cost": fc + ec, "measured_pct": 100 if i % 3 else 0})
+    if job_state() == "printing":
+        # the running job, costing half a cent a second so the home card's coins show up
+        el = time.time() - (RESTARTED[0] or T0)
+        fc, ec = 0.38 + el * 0.004, 0.05 + el * 0.001
+        out.insert(0, {"id": "job999", "file": JOB, "title": "falcon vase", "status": "in_progress", "start": now - el,
+                       "total_s": el, "print_s": el, "filament_mm": 0, "bed_c": 60, "nozzle_c": 220, "thumb": True, "exists": True,
+                       "materials": [], "meter": {"secs": el, "bed_duty_s": 0, "hot_duty_s": 0},
+                       "g": fc / SETTINGS["default_kg"] * 1000, "kwh": ec / SETTINGS["kwh_price"], "filament_cost": fc, "energy_cost": ec,
+                       "cost": fc + ec, "measured_pct": 100})
     tot = {"jobs": len(out), "g": sum(j["g"] for j in out), "kwh": sum(j["kwh"] for j in out),
            "filament_cost": sum(j["filament_cost"] for j in out), "energy_cost": sum(j["energy_cost"] for j in out),
            "cost": sum(j["cost"] for j in out), "hours": sum(j["total_s"] for j in out) / 3600}
@@ -390,10 +972,10 @@ class K2(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         if p == "/api/status":
-            boxes = [{"id": 0, "name": "CFS 1", "type": 0, "state": 1, "temp": 27.5, "humidity": 31,
+            boxes = [{"id": 1, "name": "CFS 1", "type": 0, "state": 1, "temp": 27.5, "humidity": 31,
                       "slots": [{"id": i, "label": l, "vendor": "Falcon" if t else "", "type": t, "name": n, "color": c, "percent": pc,
                                  "selected": sel, "state": 1 if t else 0} for i, (l, t, n, c, pc, sel) in enumerate(SLOTS)]},
-                     {"id": 1, "name": "EXT", "type": 1, "state": 1, "temp": 0, "humidity": 0,
+                     {"id": 0, "name": "EXT", "type": 1, "state": 1, "temp": 0, "humidity": 0,
                       "slots": [{"id": 0, "label": "EXT", "vendor": "Polymaker", "type": "PC", "name": "PC Black", "color": "#1A1A1A", "percent": -1, "selected": False, "state": 1}]}]
             return self.reply(200, {"light": STATE["light"], "cfs": {"connected": True, "enabled": True, "boxes": boxes, "active": "T1A"},
                                     "fan_ctrl": self.fanctrl(), "chamber": {"temp": 38.4, "fan_target": STATE["threshold"]}})
@@ -432,7 +1014,7 @@ class K2(BaseHTTPRequestHandler):
         if m:
             prof = next((x for x in PROFILES if x["id"] == b.get("profile")), None)
             if not prof: return self.reply(404, {"error": "unknown profile"})
-            if not prof["cfs"]["ok"] and not b.get("force") and m.group(1) == "0":
+            if not prof["cfs"]["ok"] and not b.get("force") and m.group(1) != "0":
                 return self.reply(409, {"error": f"{prof['vendor']} {prof['name']} is not CFS-compatible: {prof['cfs']['reason']}", "cfs_incompatible": True})
             return self.reply(200, {"ok": True})
         self.reply(404, {"error": "not found"})
@@ -440,6 +1022,13 @@ class K2(BaseHTTPRequestHandler):
 
 # ---- k2cam screen feed (the agreed interface: raw BGRA frames sized for the screen) ----
 CAMF = {}
+# timelapse frames: tools/samples/lapse/NN.jpg, a part growing on the bed (make_samples.py)
+LAPSE = []
+_ld = os.path.join(args.samples, "lapse") if args.samples else ""
+if _ld and os.path.isdir(_ld):
+    for _f in sorted(os.listdir(_ld)):
+        if _f.endswith(".jpg"):
+            LAPSE.append(open(os.path.join(_ld, _f), "rb").read())
 
 
 def cam_frames(w, h):
@@ -492,6 +1081,34 @@ class Cam(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+        elif u.path == "/timelapse/frames":
+            # one frame per layer so far, like k2cam; the frames are JPEGs in tools/samples/lapse
+            n = min(len(LAPSE), int(40 / 0.2 * progress()))
+            body = json.dumps({"active": job_state() == "printing", "name": "job", "frames": n, "missed": 0,
+                               "width": 640, "height": 360}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif u.path.startswith("/timelapse/frame/"):
+            m = re.match(r"/timelapse/frame/(\d+|latest)\.jpg$", u.path)
+            n = min(len(LAPSE), int(40 / 0.2 * progress()))
+            if not m or n == 0:
+                self.send_error(404)
+                return
+            i = n - 1 if m.group(1) == "latest" else int(m.group(1))
+            if i >= n:
+                self.send_error(404)
+                return
+            b = LAPSE[i * len(LAPSE) // max(n, 1)] if n > len(LAPSE) else LAPSE[i]
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("X-Frame-Index", str(i))
+            self.send_header("X-Frame-Count", str(n))
             self.end_headers()
             self.wfile.write(b)
         elif u.path == "/screen/stream":

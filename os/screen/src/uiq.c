@@ -20,6 +20,8 @@ void state_init(void)
     copy_str(st.pstate, sizeof st.pstate, "standby");
     st.speed_factor = st.extrude_factor = 1;
     st.fan_part = st.fan_aux = st.fan_chamber = -1;
+    st.cfs_enable = st.box_filament = -1;
+    st.rack_color = 0x5d7188;
 }
 
 void state_get(printer_t *out)

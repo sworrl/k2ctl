@@ -102,7 +102,7 @@ func Handler(d *Deps, o Options) http.Handler {
 	if o.MaxStreams <= 0 {
 		o.MaxStreams = 4
 	}
-	a := &apiServer{d: d, o: o}
+	a := &apiServer{d: d, o: o, frames: newFrameCache()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", a.index)
 	mux.HandleFunc("/status", a.status)
@@ -126,6 +126,7 @@ type apiServer struct {
 	d       *Deps
 	o       Options
 	streams atomic.Int32
+	frames  *frameCache // decoded timelapse frames (tlframes.go)
 }
 
 func (a *apiServer) guard(next http.Handler) http.Handler {
@@ -218,6 +219,8 @@ GET  /stream.h264         live raw H.264 (Annex-B) over HTTP
 GET  /timelapse           timelapse state and finished files
 POST /timelapse/{start,frame,finish,cancel}
 GET  /timelapse/files/<name>.mp4
+GET  /timelapse/frames    frames recorded so far (JSON)
+GET  /timelapse/frame/<n>.jpg[?w=]  stored frame n (0-based, or "latest") as JPEG
 GET  /screen/frame?w=&h=[&mode=key|smooth] raw BGRA frame, 127.0.0.1 only (touchscreen)
 GET  /screen/stream?w=&h=&fps=[&mode=]     framed BGRA stream, 127.0.0.1 only
 RTSP %s
@@ -394,6 +397,14 @@ func (a *apiServer) tlAction(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/timelapse/")
 	if strings.HasPrefix(rest, "files/") {
 		a.tlFile(w, r, strings.TrimPrefix(rest, "files/"))
+		return
+	}
+	if rest == "frames" {
+		a.tlFrames(w, r)
+		return
+	}
+	if strings.HasPrefix(rest, "frame/") {
+		a.tlFrame(w, r, strings.TrimPrefix(rest, "frame/"))
 		return
 	}
 	if r.Method != http.MethodPost {

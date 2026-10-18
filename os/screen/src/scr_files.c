@@ -370,14 +370,12 @@ static void detail_show(int i)
     fmt_bytes(sz, sizeof sz, e->size);
     fmt_dur(d, sizeof d, e->est_s);
     fmt_grams(gr, sizeof gr, e->grams);
-    time_t mt = (time_t)e->modified;
-    struct tm tm;
-    localtime_r(&mt, &tm);
-    char lh[48] = "", ht[32] = "";
-    if (e->layer_h > 0) snprintf(lh, sizeof lh, "%.2f mm layers", e->layer_h);
-    if (e->height > 0) snprintf(ht, sizeof ht, "%s%.1f mm tall", lh[0] ? ", " : "", e->height);
-    snprintf(info, sizeof info, "%s   %04d-%02d-%02d %02d:%02d\n%s%s%s, %s\n%s%s",
-             sz, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
+    char when[40], lh[48] = "", ht[40] = "", mm[24];
+    fmt_datetime(when, sizeof when, (time_t)e->modified);
+    if (e->layer_h > 0) { fmt_mm(mm, sizeof mm, e->layer_h, 2); snprintf(lh, sizeof lh, "%s layers", mm); }
+    if (e->height > 0) { fmt_mm(mm, sizeof mm, e->height, 1); snprintf(ht, sizeof ht, "%s%s tall", lh[0] ? ", " : "", mm); }
+    snprintf(info, sizeof info, "%s   %s\n%s%s%s, %s\n%s%s",
+             sz, when,
              e->slicer[0] ? e->slicer : "slicer unknown", e->est_s > 0 ? ", " : "", e->est_s > 0 ? d : "",
              e->grams > 0 ? gr : "-", lh, ht);
     lbl_set(d_info, info);

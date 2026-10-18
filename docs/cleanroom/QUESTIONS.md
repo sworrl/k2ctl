@@ -280,3 +280,198 @@ Tags as in README.md. "Needs a print" items stay open below.
    system-scripts fix; k2screen has no exit hook for SIGKILL).
 8. While dark, a new job's gcode is not loaded or parsed for the model view; it loads on wake.
    Since a print start wakes the panel this is normally immediate. Assumed fine.
+
+## From the feed watchdog builder (2026-10-17)
+
+1. Score formula. The change request says S = sum of w x c x e, but with its own weights that
+   sum can never reach `warn` 0.5 from the heater (0.15) or heater + camera (0.45), or `act`
+   0.8 from them even with 1.5x learned weights, so "heater-only warns" and "camera + heater
+   agreeing long enough acts" could not happen. Implemented as the weighted mean
+   sum w c e / max(sum w c, `min_mass` 0.15), range -1..+1, with `score: "sum"` available for
+   the literal formula. `min_mass` keeps weights meaningful for a detector alone: the heater at
+   full confidence gives 1.0; after two false alarms (0.075) only 0.5 and no warning. Right?
+2. Reliability factor. (hits+1)/(hits+false+2) is 0.5 with no history and never above 1, so
+   1.5x could not be reached and every weight would start halved. Implemented as twice that
+   (1x with no history, 2/3 after one false alarm, 4/3 after one hit), clamped 0.25x..1.5x.
+3. Which detectors an alarm's feedback counts against: every detector that gave stop evidence
+   (e > 0, c > 0, weight > 0) in the warning window or the act window of that episode. A warning
+   and the act that follows it are one alarm (one mark). Marking again with the other verdict
+   moves the count. Feedback does not resume the print.
+4. "Low-weight": learned weight under `low_weight` 0.5 (heater, camera by default; a detector
+   marked false often enough drops into it). Act needs a non-low-weight detector giving stop
+   evidence in the act window, or two low-weight detectors both giving stop evidence with the
+   score above `act` for 2 x `act_windows` windows. One low-weight detector alone never acts.
+5. Smoothing: exponential, newest window weight 0.5 (`smoothing`). Skipped windows leave the
+   score and the counters as they are. Warn returns to ok after 2 x `warn_windows` windows
+   under `warn`; `acted` stays until resume or the end of the print. Resume clears the window
+   and the state but keeps calibrations.
+6. "First extrusion": the first sample while printing with `filament_used` more than 0.1 mm
+   above its value when printing began (k2core started mid-print counts that as a start, with
+   the grace). After a resume the grace is not reapplied, but the 30 s window must refill.
+7. D1 active unit: the unit whose wheel moved in the window; with several, the one nearest its
+   calibrated scale; with none, the last active unit (so a stopped wheel is stop evidence).
+   Calibration needs 3 windows of at least 6 mm commanded with a moving wheel that agree within
+   2x; a print whose feed stops before that gets no D1 opinion. Units and sign of
+   `measuring_wheel` come out of the calibration; is the CFS buffer's burst feeding short enough
+   that a 30 s window is fair, or does it need a longer one?
+8. D1 with `box.enable` 1 but the job printing from the side spool: is `box.enable` 0 reliable
+   for every side-spool job (k2core's own prep sets it; a Moonraker-started job may not)? If
+   not, a calibrated wheel from an earlier tool would read as stopped. Currently calibrations
+   reset per print, so this only matters for multi-material jobs that switch to the side spool.
+9. D2 timing uses k2core's receive time, not the sensor's `ts` (clock drift, Wi-Fi delay). A
+   counter's `runout: true` is definite stop evidence until a post says false; an omitted
+   `runout` keeps the last value. Max 32 sources; a source cannot switch kind.
+10. D3 after the spec side's live facts: fitted on at least 10 min (600 samples) before its own
+    300 s window, so it speaks 15 min into a print at the earliest; flow must vary (standard
+    deviation 0.5 mm3/s) or there is no fit; fans that changed are covariates; noise is the
+    spread of 300 s means of the fit residuals (which is how the 5-6 min heater cycle shows);
+    no opinion under 3 mm3/s mean flow. The trigger print (0.83 mm/s TPU, 2 mm3/s) would get no
+    D3 opinion at all. Fine, given its weight?
+11. The fit stops learning once the raw score is positive or the state is not ok, so a stop does
+    not teach the fit that no flow is normal. A wrong early fit can therefore keep D3 positive
+    for the rest of the print (it still cannot act alone). Acceptable, or refit every N minutes
+    regardless?
+12. D5 verdicts: the newest verdict from any `verdict` source counts; with no `confidence` it is
+    0.5. Should k2eye's verdict be tied to the source name `k2eye` only?
+13. D6 toolhead absent is +1 at full weight, so a runout Klipper did not pause for leads to the
+    watchdog's own act about 15-20 s later. Klipper normally pauses first and the watchdog then
+    stops watching (not printing). Should D6 be record-only (weight 0) instead?
+14. Warning sound: fault 9020 goes through the normal fault path, which plays
+    `sound.fault_tune` when `sound.on_fault` is on; `feedwatch.warn_sound` plays it when
+    `on_fault` is off. Act (9021) plays the fault tune only through `on_fault`.
+15. Fault codes 9020 and 9021 were picked to leave room after 9009 for other builders.
+16. D4: `pres_data` was all 0 during the print. The engine logs the first change and a count at
+    print end; nothing else. Waiting on the spec side's readout research.
+17. `fan_feedback` is logged every 5 min while printing and in every alarm detail, and shown in
+    status; its field names are passed through as Klipper reports them.
+
+## From the unclog builder (2026-10-17)
+
+1. `min_extrude_temp`: k2core does not read Klipper's `configfile`; it uses `unclog.min_extrude_c`
+   (170, from the spec facts) and also refuses when `extruder.can_extrude` reports false. If the
+   printer's value changes, core.json has to follow.
+2. Cold pull below `min_extrude_temp`: Klipper refuses every extruder move under it, so the
+   "retract 50 mm" at 90..150 C cannot be a `G1 E`. k2core uses `FORCE_MOVE STEPPER=extruder`
+   (needs `[force_move] enable_force_move: True`, not known on this printer) and, when Klipper
+   refuses it, releases the extruder motor (`SET_STEPPER_ENABLE STEPPER=extruder ENABLE=0`) and
+   prompts a hand pull. Does the K2 config have `[force_move]`, and is the stepper named
+   `extruder`? After a release the next extruder move re-enables it; is that right on the K2?
+3. Paused jogs "at the purge chute": k2core allows `move` to `purge` while paused and allows jogs
+   while paused without checking where the head is (no chute coordinates in the spec). Should
+   jogs while paused require that k2core moved the head to the chute first, or does the stock
+   `PAUSE` already park there?
+4. Access position: "front middle" was taken as X 130, Y 10 (`unclog.access_x`/`access_y`), with
+   Y 0 as the front. Which side is the front in Klipper coordinates on the K2, and is Y 10
+   reachable without hitting the cutter or the purge chute? Z "at least 100" keeps a larger
+   current Z, capped by `toolhead.axis_maximum`.
+5. Home is a plain `G28` (as in the spec). Same open point as the screen builder's item 5: the
+   stock `ZDOWN` / `SAFE_MOVE_Z` sequence is not run.
+6. Pull out: the spec's "prompt Done / Again / Cancel" was split in two: a guiding prompt while it
+   retracts ("Pull gently", Done / Cancel; Done ends the pass early) and a check at the end ("Is
+   the filament out?", Done / Again / Cancel; Again runs another pull pass without the push). The
+   heater stays on after pull out. The 30 mm after the clear is counted from the end of the
+   segment in which the sensor was first seen empty (up to 10 mm late at 2 mm/s).
+7. Cold pull end: after Done the nozzle is turned off (nothing is left to extrude at the pull
+   temperature). After Again it reheats to the hot temperature and repeats. The cold-pull retract
+   speed is a new setting, `unclog.cold_pull_speed_mm_s` (5).
+8. Purge: the default length is `unclog.purge_mm` (50); the screen does not ask for a length yet.
+   The purge heats to the material's hot temperature first even when a higher target is set.
+9. Material slow speeds are not in the spec: PLA, PETG, ABS/ASA 2 mm/s, PC and Nylon 1.5, TPU 0.8
+   (from the 2 mm3/s fact). Please confirm.
+10. Cut: the spec says "move to the cutter after a confirm". k2core sends only `BOX_MOVE_TO_CUT`
+    (no retract after). Does that macro cut by itself, or only move?
+11. Watchdog: it counts only while nothing runs or a routine waits at a prompt; a routine heating,
+    cooling or moving on its own is treated as activity. A long TPU purge therefore never trips
+    it. It also stops the running operation when it fires.
+12. Home quick actions had six buttons; "Unclog" replaced "Fans" (Fans stays in the nav bar). The
+    screen has no nav-bar entry. OK?
+13. The "Nozzle hot" chip shows when the nozzle target is above 0 or it is at 50 C or more, not
+    printing, not on the screen, and the nozzle was heated from this screen or k2core's unclog
+    watchdog is armed. Tapping it opens the screen (Off is one more tap) rather than turning the
+    heater off directly, so a stray tap never cools a nozzle mid-unclog.
+14. Prompt answers: the button words are `done`, `again`, `cancel`, `cut`. The screen shows Cancel
+    as its own always-visible button and leaves it out of the prompt row.
+15. The spec's "status ... as an event": k2core reuses `k2core:state` with reason `unclog` (no new
+    event name), at most two per second like the other reasons.
+
+## From the unclog fix builder (2026-10-18)
+
+1. Root cause of "the taps never reached k2core" (found in the desktop test that now taps every
+   button): Extrude and Retract were greyed from `k2core_status.unclog.nozzle.can_extrude`, a
+   snapshot taken when k2core last answered or sent an event. Heating sends no unclog event,
+   so after a chip heated the nozzle the snapshot still said "too cold" and the buttons stayed
+   greyed at 230 C; LVGL drops every event on a disabled button, so nothing was sent and
+   nothing was logged on either side. Purge chute, Access, Purge and Cut were also greyed
+   (not homed), equally silent. Fixed: the live temperature decides, a greyed button still
+   takes the tap and shows/logs why, and every call logs a line on both sides. Please confirm
+   from the owner which buttons he tapped: if the material chips, Home or Pull out also did
+   nothing, there is a second cause the new log lines will show on the next try (candidates
+   fixed anyway: a tap lost between two touch reads, a call nobody answered).
+2. Unlock head is refused while `paused` as well as `printing` (M84 mid-print loses the
+   position the resume needs). The spec says "refused while printing". OK?
+3. Unlock head requires `{"confirm": true}` from any client, not only the screen's dialog. OK,
+   or should k2ctl/the device socket go through `k2core_confirm` like the other risky actions?
+4. M84 also releases Z. On the K2 the bed is on Z: does the bed sink when the motors are off
+   (a long drop onto the Z stops), and should Unlock head keep Z held (`SET_STEPPER_ENABLE`
+   for X/Y only, if the stepper names are known)? k2core sends plain `M84` as the spec says.
+5. Slipping: k2core checks the sensor before each retract segment, so the stop lands at the
+   first segment boundary at or after 60 mm (60 mm exactly at 2 mm/s and 5 s segments). The
+   heater stays on after slipping (the guide starts hot). Is that what the owner wants, or
+   nozzle off?
+6. Hand guide wording is generic ("the cover", "the screws that hold the extruder and hotend
+   assembly"). If the spec side can verify the K2's real steps (which cover, how many screws,
+   whether the hotend must come out to reach the gears), the texts are in `os/screen/src/guide.c`
+   `STEPS[]`.
+7. The guide's cooling step blocks Next until the nozzle reads under 50 C (the hot parts are
+   opened next). There is no override. OK?
+8. Move's "Motors off" was replaced by "Unlock head" (the same M84, with a confirm and the hot
+   warning; plain `M84` through Moonraker when k2core is not running). OK to drop the old label?
+
+## From the print-start builder (2026-10-18)
+
+Root causes found for "CFS prints start with an empty toolhead and print air": (a) files from
+our presets have no `T<n>` and a blank tool-change G-code, so nothing in them loads a slot;
+(b) k2core's prep only built map pairs for tools the file names, so a no-`T<n>` file got no
+`cfs_map` step even with `{T0: T1D}` (the missing step in the hub mount log), and it never
+loaded anything; (c) a CFS cancel pulls the filament out, so the next start is empty; (d)
+`cfs_action load` reported "done" for steps Klipper skipped; (e) prints started outside k2core
+(no hook on this printer) were never checked. All five are addressed in os/core and os/screen;
+these need the spec side or the printer:
+
+1. Box load macros while paused: `k2core_print_load_resume` runs `BOX_ERROR_CLEAR` and the six
+   `BOX_LOAD_MATERIAL_*` steps while `print_stats` is `paused`. Nothing in the spec says they are
+   refused then (the box's own `BOX_TNN_RETRY_PROCESS` runs while paused), but it was never run.
+   Do they run while paused, and does Creality's `RESUME` return the head to the saved position
+   after the load moved it to the cut and purge positions?
+2. Pausing during `START_PRINT`: k2core sends `printer.print.pause` within about a second of
+   `printing`; Klipper runs PAUSE when the command in progress returns (`START_PRINT` heats,
+   homes and wipes for minutes). k2core expects it to land before the file's first extrusion line.
+   Does Creality's PAUSE macro behave that way (or refuse/defer while `START_PRINT`'s
+   `prepare` is in progress)? Check: start a no-`T<n>` CFS file from Fluidd with an empty head.
+3. Does Moonraker send `notify_gcode_response` to agent connections (k2core 1 above, still open)?
+   k2core now counts them (`k2core_status.moonraker.gcode_responses`) and also reads
+   `server.gcode_store` after every load step, so the check works either way. The count after one
+   load answers the question.
+4. The exact form of the skip line: k2core matches `skip <anything> due to error` anywhere in the
+   line (with or without a `//` or `echo:` prefix) and any line starting `!!`. Is there another
+   "did nothing" form the box module prints (for example after `macro_extrude_err`)?
+5. Which slot is in the toolhead: the box status (klipper-extras.md 6) has no field naming it, so
+   k2core only knows slots it loaded itself and trusts unknown filament as the job's slot (logged).
+   Is there a box field or endpoint (`filament_state_get`?) that names the slot in the toolhead?
+   Its response shape is still Q8.
+6. `filament_conflict_check` is now skipped whenever `load_slot` runs, because it fails with any
+   filament in the head [O]. Does it ever pass with filament in the head (what does master-server
+   do: unload first?), and is anything lost by skipping it?
+7. Load verification waits up to 10 s after `BOX_LOAD_MATERIAL_END` for `filament_detected` true
+   (fresh query). Is 10 s enough, or does the switch settle later?
+8. Rack unload (`QUIT_MATERIAL`) is not required to read empty afterwards (the rest is pulled out
+   by hand, the switch may still see it). OK?
+9. After a failed load while paused, k2core sets only the nozzle to 0 (`M104 S0`), leaving the bed
+   on so the part stays stuck (the paused-heater timeout, 60 min, still turns everything off).
+   After a successful load it sends `M109 S<the paused nozzle target>` before RESUME. Does
+   Creality's RESUME reheat by itself (C17), making the M109 redundant but harmless?
+10. The empty-head check pauses only when the file extrudes before any `T<n>` (or cannot be
+    read). A file that selects a tool first is left to the box (observed 2026-10-10: T0 loaded
+    T1D at the tool change). Right for every multi-colour file the owner prints?
+11. A resume by someone else (Fluidd, the stock screen) while k2core's empty-head offer is active
+    and the head still reads empty is paused again. OK, or should k2core only warn then?

@@ -323,6 +323,10 @@ int hal_init(void)
     lv_timer_set_period(lv_indev_get_read_timer(indev), 10);
     panel_power(true);                  // also lights a panel a killed instance left dark
     last_input = now_ms();
+    // LVGL's tick is time since boot, and a fresh display's "last activity" is tick 0, so
+    // without this the idle timer is already hours over and blanks the panel on the first
+    // tick after a restart. 2026-10-17: it did, on the printer.
+    lv_display_trigger_activity(disp);
     fprintf(stderr, "k2screen: %dx%d logical, rotation %d, %s, vsync: %s\n", lw, lh, rot,
             g_panel.page[1] ? "two pages" : "single buffer", backend_vsync_mode());
     return 0;

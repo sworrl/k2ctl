@@ -17,12 +17,13 @@ static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int next_id = 1;
 static moon_event_cb agent_cb;
 
-typedef struct pend { int id; moon_cb cb; void *ud; uint32_t t; struct pend *next; } pend_t;
+typedef struct pend { int id; moon_cb cb; void *ud; uint32_t t, timeout; struct pend *next; } pend_t;
 static pend_t *pending;                     // guarded by mu
 
 typedef struct { moon_cb cb; void *ud; cJSON *msg; char *err; int code; } reply_t;
 
 int moon_err_code;
+uint32_t moon_agent_timeout_ms = 45000;
 
 static void reply_ui(void *arg)
 {
@@ -60,6 +61,9 @@ void moon_call(const char *method, cJSON *params, moon_cb cb, void *ud)
         pend_t *p = calloc(1, sizeof *p);
         if (p) {
             p->id = id; p->cb = cb; p->ud = ud; p->t = now_ms();
+            // Moonraker waits for an agent's answer without a limit, so a call k2core never
+            // answers would never come back; k2core's own calls give up after 30 s
+            p->timeout = !strcmp(method, "server.extensions.request") ? moon_agent_timeout_ms : 0;
             p->next = pending;
             pending = p;
         }
@@ -93,6 +97,28 @@ static void fail_all(const char *why)
         post_reply(p->cb, p->ud, NULL, why, -1);
         free(p);
         p = n;
+    }
+}
+
+// Fails requests that have waited past their timeout (UI thread, k2core_tick).
+void moon_sweep(void)
+{
+    uint32_t now = now_ms();
+    pend_t *gone = NULL;
+    pthread_mutex_lock(&mu);
+    for (pend_t **pp = &pending; *pp;) {
+        pend_t *p = *pp;
+        if (p->timeout && now - p->t > p->timeout) { *pp = p->next; p->next = gone; gone = p; }
+        else pp = &p->next;
+    }
+    pthread_mutex_unlock(&mu);
+    while (gone) {
+        pend_t *n = gone->next;
+        char why[64];
+        snprintf(why, sizeof why, "no answer in %u s", (unsigned)(gone->timeout / 1000));
+        post_reply(gone->cb, gone->ud, NULL, why, MOON_TIMEOUT);
+        free(gone);
+        gone = n;
     }
 }
 
@@ -150,7 +176,13 @@ static void apply_status(const cJSON *status)
         if (cJSON_IsNumber(v)) p->file_position = (uint32_t)v->valuedouble;
         v = cJSON_GetObjectItemCaseSensitive(o, "file_size");
         if (cJSON_IsNumber(v)) p->file_size = (uint32_t)v->valuedouble;
+        // Creality's Klipper carries the file's metadata with the running print
+        const cJSON *cur = cJSON_GetObjectItemCaseSensitive(o, "cur_print_data");
+        const cJSON *meta = cJSON_IsObject(cur) ? cJSON_GetObjectItemCaseSensitive(cur, "metadata") : NULL;
+        if (cJSON_IsObject(meta)) p->job_est_s = (float)jnum(meta, "estimated_time", 0);
+        else if (cJSON_IsObject(cur)) p->job_est_s = 0;
     }
+    if ((o = cJSON_GetObjectItemCaseSensitive(status, "display_status"))) set_f(&p->disp_progress, o, "progress");
     if ((o = cJSON_GetObjectItemCaseSensitive(status, "motion_report"))) {
         const cJSON *lp = cJSON_GetObjectItemCaseSensitive(o, "live_position");
         if (cJSON_IsArray(lp)) {
@@ -171,6 +203,26 @@ static void apply_status(const cJSON *status)
         set_f(&p->extrude_factor, o, "extrude_factor");
     }
     if ((o = cJSON_GetObjectItemCaseSensitive(status, "fan"))) set_f(&p->part_fan, o, "speed");
+    if ((o = cJSON_GetObjectItemCaseSensitive(status, "filament_switch_sensor filament_sensor"))) {
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, "filament_detected");
+        if (cJSON_IsBool(v)) p->fil_detected = cJSON_IsTrue(v);
+    }
+    if ((o = cJSON_GetObjectItemCaseSensitive(status, "box"))) {
+        const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, "enable");
+        if (cJSON_IsNumber(v)) p->cfs_enable = (int)v->valuedouble;
+        v = cJSON_GetObjectItemCaseSensitive(o, "filament");
+        if (cJSON_IsNumber(v)) p->box_filament = (int)v->valuedouble;
+    }
+    if ((o = cJSON_GetObjectItemCaseSensitive(status, "filament_rack"))) {
+        const char *c = jstr(o, "material_type", NULL);
+        if (c) {
+            copy_str(p->rack_code, sizeof p->rack_code, c);
+            p->rack_known = strlen(c) >= 5 && c[0] != '-';
+        }
+        c = jstr(o, "color_value", NULL);
+        // "0ff1e1e": a leading digit then rrggbb
+        if (c && strlen(c) == 7) p->rack_color = parse_hex_color(c + 1, p->rack_color);
+    }
     state_unlock();
 }
 
@@ -201,11 +253,16 @@ static void subscribe(void)
     cJSON *objs = cJSON_CreateObject();
     const char *all[] = { "webhooks", "print_stats", "virtual_sdcard", "display_status", "toolhead",
                           "gcode_move", "extruder", "heater_bed", "fan",
-                          "temperature_sensor chamber_temp", "temperature_fan chamber_fan" };
+                          "temperature_sensor chamber_temp", "temperature_fan chamber_fan",
+                          "filament_switch_sensor filament_sensor", "filament_rack" };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) cJSON_AddNullToObject(objs, all[i]);
     cJSON *mr = cJSON_AddArrayToObject(objs, "motion_report");
     cJSON_AddItemToArray(mr, cJSON_CreateString("live_position"));
     cJSON_AddItemToArray(mr, cJSON_CreateString("live_velocity"));
+    // the box module's whole status is large (every bay of every unit); only the flags
+    cJSON *bx = cJSON_AddArrayToObject(objs, "box");
+    cJSON_AddItemToArray(bx, cJSON_CreateString("enable"));
+    cJSON_AddItemToArray(bx, cJSON_CreateString("filament"));
     cJSON *params = cJSON_CreateObject();
     cJSON_AddItemToObject(params, "objects", objs);
     moon_call("printer.objects.subscribe", params, subscribed, NULL);

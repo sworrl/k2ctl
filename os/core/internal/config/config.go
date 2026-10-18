@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -15,6 +16,8 @@ import (
 const DefaultPath = "/mnt/UDISK/openk2/core.json"
 
 type Config struct {
+	// Path is where Load read the file from, for Patch; not a key in the file.
+	Path      string          `json:"-"`
 	Moonraker MoonrakerConfig `json:"moonraker"`
 	// KlippyUDS is Klipper's API socket. k2core uses it only for the few Klipper endpoints
 	// Moonraker doesn't expose (filament_conflict_check and the pause_resume ones).
@@ -29,8 +32,11 @@ type Config struct {
 	Sound     SoundConfig   `json:"sound"`
 	Light     LightConfig   `json:"light"`
 	CFS       CFSConfig     `json:"cfs"`
+	Unclog    UnclogConfig  `json:"unclog"`
 	DevSock   DevSockConfig `json:"devsock"`
 	Log       LogConfig     `json:"log"`
+	// Feedwatch is the feed watchdog (feedwatch.go, internal/feedwatch).
+	Feedwatch FeedwatchConfig `json:"feedwatch"`
 }
 
 type MoonrakerConfig struct {
@@ -89,6 +95,10 @@ type PrintConfig struct {
 	// OnProblem is what happens when an observed job fails a blocking check:
 	// "warn", "pause" or "cancel".
 	OnProblem string `json:"on_problem"`
+	// EmptyHeadPause pauses a print k2core did not start when the CFS is on, the toolhead
+	// sensor reads empty and the file extrudes before any T<n> (fault 9010), and offers
+	// k2core_print_load_resume. Never acts while the toolhead holds filament.
+	EmptyHeadPause bool `json:"empty_head_pause"`
 }
 
 type SafetyConfig struct {
@@ -160,6 +170,125 @@ type SoundConfig struct {
 	BeepScript string `json:"beep_script"`
 	OnFault    bool   `json:"on_fault"`
 	OnComplete bool   `json:"on_complete"`
+	// CompleteTune is played instead of the plain beep when a print finishes: a preset name
+	// (sysinfo.Tunes: done, zarathustra, axelf, boingo, ode, tetris, granvals, williamtell,
+	// charge, encounters, wahwah) or notes as "E6:90 G6:90 R:60 C7:200" (sysinfo.ParseTune).
+	// Empty means the beep.
+	CompleteTune string `json:"complete_tune"`
+	// TuneShift: "auto" moves a tune by whole octaves into the buzzer's clear band (about
+	// 1.8 to 4.8 kHz; a piezo is thin below it), a number is a fixed shift in semitones.
+	TuneShift string `json:"tune_shift"`
+	// TuneTempo scales every tune's speed: 1 as written, 1.25 a quarter faster.
+	TuneTempo float64 `json:"tune_tempo"`
+	// TuneVolume is the PWM duty cycle in percent, 1..50: 50 is the loudest, 10 is quiet.
+	TuneVolume int `json:"tune_volume"`
+	// StartTune plays when a print starts (OnStart), FaultTune on a fault instead of the
+	// beep (OnFault). Preset names or notes; "random" and "random:alert" pick one.
+	OnStart   bool   `json:"on_start"`
+	StartTune string `json:"start_tune"`
+	FaultTune string `json:"fault_tune"`
+	// LoadTune plays when a filament load (k2core_cfs_action load, CFS bay or spool holder)
+	// finishes well (OnLoad).
+	OnLoad   bool   `json:"on_load"`
+	LoadTune string `json:"load_tune"`
+	// UnclogTune plays when a heat-and-unclog routine starts (pull out, purge, cold pull,
+	// cut, cool down), never for plain heat or jog commands. "" plays nothing.
+	UnclogTune string `json:"unclog_tune"`
+}
+
+// UnclogMaterial is one heat-and-unclog preset: the hot temperature (pull out, purge, the
+// first half of a cold pull), the cold-pull temperature (0: no cold pull for this material)
+// and the slow extrude speed used by the purge.
+type UnclogMaterial struct {
+	Name    string  `json:"name"`
+	HotC    float64 `json:"hot_c"`
+	PullC   float64 `json:"pull_c"`
+	SlowMMS float64 `json:"slow_mm_s"`
+}
+
+// UnclogConfig sets the heat-and-unclog mode (STATUS.md change request 2026-10-17).
+type UnclogConfig struct {
+	// IdleOffMin turns the nozzle off when it was heated through the unclog methods and
+	// nothing was commanded or answered for this long. 0 disables (the general idle heater
+	// timeout still runs).
+	IdleOffMin int `json:"idle_off_min"`
+	// MinExtrudeC mirrors Klipper's extruder min_extrude_temp: jogs are refused below it.
+	MinExtrudeC float64 `json:"min_extrude_c"`
+	// SegmentS caps one extruder segment's duration; a stop takes effect after the
+	// segment that is running.
+	SegmentS float64 `json:"segment_s"`
+	// Pull out: push PullPushMM, then retract at PullSpeedMMS until PullAfterClearMM past the
+	// point where the toolhead sensor cleared, or PullMaxMM in all.
+	PullPushMM       float64 `json:"pull_push_mm"`
+	PullSpeedMMS     float64 `json:"pull_speed_mm_s"`
+	PullAfterClearMM float64 `json:"pull_after_clear_mm"`
+	PullMaxMM        float64 `json:"pull_max_mm"`
+	// SlipMM: when the toolhead sensor still sees filament after this much retract in one
+	// pull pass, the gears are turning without moving the filament (wound or chewed): pull
+	// out stops and reports "extruder slipping". 0 disables the check.
+	SlipMM float64 `json:"slip_mm"`
+	// UnlockWarnC: Unlock head (M84) warns when the nozzle is at or above this.
+	UnlockWarnC float64 `json:"unlock_warn_c"`
+	// PurgeMM is the purge length when the caller gives none.
+	PurgeMM float64 `json:"purge_mm"`
+	// Cold pull: push ColdPushMM hot, cool to the material's pull_c, retract ColdPullMM at
+	// ColdPullSpeedMMS. ColdPullMove "force_move" retracts with FORCE_MOVE (an E move below
+	// min_extrude_temp is refused by Klipper); if Klipper refuses FORCE_MOVE, or with
+	// "motor_off", the extruder motor is released and the user pulls by hand.
+	ColdPushMM       float64 `json:"cold_push_mm"`
+	ColdPullMM       float64 `json:"cold_pull_mm"`
+	ColdPullSpeedMMS float64 `json:"cold_pull_speed_mm_s"`
+	ColdPullMove     string  `json:"cold_pull_move"`
+	// CoolDownC: cool down ends (part fan off) below this nozzle temperature.
+	CoolDownC float64 `json:"cool_down_c"`
+	// Wait limits for heating and cooling steps.
+	HeatTimeoutS int `json:"heat_timeout_s"`
+	CoolTimeoutS int `json:"cool_timeout_s"`
+	// Access position: head to AccessX/AccessY, bed lowered to at least AccessZ.
+	AccessX   float64          `json:"access_x"`
+	AccessY   float64          `json:"access_y"`
+	AccessZ   float64          `json:"access_z"`
+	Materials []UnclogMaterial `json:"materials"`
+}
+
+// Material finds a preset by name (case-insensitive).
+func (u UnclogConfig) Material(name string) (UnclogMaterial, bool) {
+	for _, m := range u.Materials {
+		if strings.EqualFold(m.Name, strings.TrimSpace(name)) {
+			return m, true
+		}
+	}
+	return UnclogMaterial{}, false
+}
+
+// DefaultUnclogMaterials are the owner's table from the change request.
+func DefaultUnclogMaterials() []UnclogMaterial {
+	return []UnclogMaterial{
+		{Name: "PLA", HotC: 210, PullC: 90, SlowMMS: 2},
+		{Name: "PETG", HotC: 240, PullC: 110, SlowMMS: 2},
+		{Name: "ABS/ASA", HotC: 250, PullC: 130, SlowMMS: 2},
+		{Name: "PC", HotC: 270, PullC: 150, SlowMMS: 1.5},
+		{Name: "Nylon", HotC: 250, PullC: 140, SlowMMS: 1.5},
+		// TPU stretches: no cold pull, use pull out. 2 mm3/s is under 1 mm/s of filament.
+		{Name: "TPU", HotC: 230, PullC: 0, SlowMMS: 0.8},
+	}
+}
+
+// ValidateMaterial checks one preset against the nozzle limit.
+func ValidateMaterial(m UnclogMaterial, minC, maxC float64) error {
+	if strings.TrimSpace(m.Name) == "" || len(m.Name) > 16 {
+		return errors.New("name must be 1..16 characters")
+	}
+	if m.HotC < minC || m.HotC > maxC {
+		return fmt.Errorf("%s: hot_c must be %.0f..%.0f", m.Name, minC, maxC)
+	}
+	if m.PullC != 0 && (m.PullC < 40 || m.PullC >= m.HotC) {
+		return fmt.Errorf("%s: pull_c must be 0 (no cold pull) or 40..hot_c", m.Name)
+	}
+	if m.SlowMMS < 0.5 || m.SlowMMS > 8 {
+		return fmt.Errorf("%s: slow_mm_s must be 0.5..8", m.Name)
+	}
+	return nil
 }
 
 type DevSockConfig struct {
@@ -173,6 +302,9 @@ type DevSockConfig struct {
 	// ExposeIdentity puts the real serial and MAC in /info. Off: placeholders.
 	ExposeIdentity bool `json:"expose_identity"`
 	AllowUpload    bool `json:"allow_upload"`
+	// AllowPrintStart lets Creality Print's "send and print" (colorMatch, multiColorPrint,
+	// opGcodeFile printprt:) start a file through k2core's own print start and checks.
+	AllowPrintStart bool `json:"allow_print_start"`
 }
 
 type LogConfig struct {
@@ -213,6 +345,7 @@ func Default() *Config {
 			EndpointTimeoutS:  10,
 			Observe:           true,
 			OnProblem:         "pause",
+			EmptyHeadPause:    true,
 		},
 		Safety: SafetyConfig{
 			HeatersOffAfterCancelS: 60,
@@ -244,13 +377,35 @@ func Default() *Config {
 			LogArchivesKeep: 5,
 		},
 		Sound: SoundConfig{
-			Enabled:    true,
-			BeepScript: "/usr/bin/beep.sh",
-			OnFault:    true,
-			OnComplete: true,
+			Enabled:      true,
+			BeepScript:   "/usr/bin/beep.sh",
+			OnFault:      true,
+			OnComplete:   true,
+			CompleteTune: "done", // a preset; see SoundConfig
+			// one octave up: on the K2's piezo the written pitch was thin and two octaves up
+			// was shrill; the owner picked this by ear on 2026-10-17
+			TuneShift:  "12",
+			TuneTempo:  1.05,
+			TuneVolume: 50,
+			OnStart:    true,
+			StartTune:  "charge",
+			FaultTune:  "wahwah",
+			OnLoad:     true,
+			LoadTune:   "caissons",
+			UnclogTune: "taps",
 		},
 		Light: LightConfig{Transport: "http", RampMS: 800, StepsPerS: 25, Gamma: 2.2, IdleOffMin: 10},
 		CFS:   CFSConfig{LoadUnloadEnabled: true, StepTimeoutS: 300},
+		// feed watchdog defaults: feedwatch.go
+		Feedwatch: DefaultFeedwatch(),
+		Unclog: UnclogConfig{
+			IdleOffMin: 15, MinExtrudeC: 170, SegmentS: 5,
+			PullPushMM: 5, PullSpeedMMS: 2, PullAfterClearMM: 30, PullMaxMM: 150, SlipMM: 60, UnlockWarnC: 50,
+			PurgeMM: 50, ColdPushMM: 10, ColdPullMM: 50, ColdPullSpeedMMS: 5, ColdPullMove: "force_move",
+			CoolDownC: 60, HeatTimeoutS: 600, CoolTimeoutS: 1200,
+			AccessX: 130, AccessY: 10, AccessZ: 100,
+			Materials: DefaultUnclogMaterials(),
+		},
 		DevSock: DevSockConfig{
 			Enabled:        true,
 			Bind:           "0.0.0.0",
@@ -260,6 +415,13 @@ func Default() *Config {
 			RequireConfirm: true,
 			ConfirmTimeout: 60,
 			AllowUpload:    true,
+			// Creality Print uploads a file, then starts it over the device socket. The start
+			// goes through k2core_print_start, so the same checks apply as from the screen.
+			AllowPrintStart: true,
+			// Creality Print and k2ctl's dashboard read the serial from /info to match the printer
+			// they found, so the real identity is served on the LAN (the handler still limits it to
+			// loopback and private addresses).
+			ExposeIdentity: true,
 		},
 		Log: LogConfig{
 			File:     "/mnt/UDISK/openk2/logs/k2core.log",
@@ -268,9 +430,46 @@ func Default() *Config {
 	}
 }
 
+// Patch changes keys in the file at path and writes it back atomically, keeping everything
+// else as the owner wrote it (only the keys they set are in the file; the rest are defaults).
+// section is a top-level object such as "sound"; values replace keys in it. The caller
+// validates the values first and updates its own in-memory Config.
+func Patch(path, section string, values map[string]any) error {
+	m := map[string]any{}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if err := json.Unmarshal(b, &m); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	sec, _ := m[section].(map[string]any)
+	if sec == nil {
+		sec = map[string]any{}
+	}
+	for k, v := range values {
+		sec[k] = v
+	}
+	m[section] = sec
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(out, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // Load reads path over the defaults. A missing file returns the defaults and no error.
 func Load(path string) (*Config, error) {
 	c := Default()
+	c.Path = path
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil
@@ -330,6 +529,12 @@ func (c *Config) Validate() error {
 	if c.CFS.StepTimeoutS < 30 || c.CFS.StepTimeoutS > 1800 {
 		return errors.New("cfs.step_timeout_s must be 30..1800")
 	}
+	if err := c.Feedwatch.validate(); err != nil {
+		return err
+	}
+	if err := c.Unclog.validate(c.Print.MaxExtruderC); err != nil {
+		return err
+	}
 	if c.Moonraker.CallTimeoutS <= 0 {
 		c.Moonraker.CallTimeoutS = 30
 	}
@@ -346,4 +551,52 @@ func (c *Config) Redacted() *Config {
 		cp.Moonraker.APIKey = "<set>"
 	}
 	return &cp
+}
+
+func (u *UnclogConfig) validate(maxC float64) error {
+	if u.IdleOffMin < 0 || u.IdleOffMin > 240 {
+		return errors.New("unclog.idle_off_min must be 0..240 (0 disables)")
+	}
+	if u.MinExtrudeC < 100 || u.MinExtrudeC > 300 {
+		return errors.New("unclog.min_extrude_c must be 100..300")
+	}
+	if u.SegmentS < 0.5 || u.SegmentS > 5 {
+		return errors.New("unclog.segment_s must be 0.5..5")
+	}
+	for name, v := range map[string]float64{"pull_push_mm": u.PullPushMM, "pull_after_clear_mm": u.PullAfterClearMM,
+		"pull_max_mm": u.PullMaxMM, "purge_mm": u.PurgeMM, "cold_push_mm": u.ColdPushMM, "cold_pull_mm": u.ColdPullMM,
+		"slip_mm": u.SlipMM} {
+		if v < 0 || v > 150 {
+			return fmt.Errorf("unclog.%s must be 0..150", name)
+		}
+	}
+	for name, v := range map[string]float64{"pull_speed_mm_s": u.PullSpeedMMS, "cold_pull_speed_mm_s": u.ColdPullSpeedMMS} {
+		if v < 0.5 || v > 8 {
+			return fmt.Errorf("unclog.%s must be 0.5..8", name)
+		}
+	}
+	if u.ColdPullMove != "force_move" && u.ColdPullMove != "motor_off" {
+		return errors.New("unclog.cold_pull_move must be force_move or motor_off")
+	}
+	if u.CoolDownC < 30 || u.CoolDownC > 150 || u.HeatTimeoutS < 30 || u.CoolTimeoutS < 30 {
+		return errors.New("unclog: cool_down_c 30..150, heat_timeout_s and cool_timeout_s at least 30")
+	}
+	if u.UnlockWarnC < 30 || u.UnlockWarnC > 150 {
+		return errors.New("unclog.unlock_warn_c must be 30..150")
+	}
+	if u.AccessZ < 0 || u.AccessZ > 270 || u.AccessX < 0 || u.AccessY < 0 || u.AccessX > 400 || u.AccessY > 400 {
+		return errors.New("unclog: access_x/access_y 0..400, access_z 0..270")
+	}
+	seen := map[string]bool{}
+	for _, m := range u.Materials {
+		if err := ValidateMaterial(m, u.MinExtrudeC, maxC); err != nil {
+			return fmt.Errorf("unclog.materials: %w", err)
+		}
+		k := strings.ToLower(m.Name)
+		if seen[k] {
+			return fmt.Errorf("unclog.materials: %s twice", m.Name)
+		}
+		seen[k] = true
+	}
+	return nil
 }

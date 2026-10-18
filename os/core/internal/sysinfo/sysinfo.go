@@ -94,6 +94,46 @@ func (m *Manager) Info() Info {
 	return in
 }
 
+// SystemVersionPath is the stock file with the printer's hardware and software versions.
+var SystemVersionPath = "/mnt/UDISK/creality/userdata/config/system_version.json"
+
+// ModelVersion builds the device-socket modelVersion string in the stock shape
+// ("printer hw ver:...;printer sw ver:...;DWIN hw ver:<board>;DWIN sw ver:<version>;",
+// network-cloud.md appendix A) from system_version.json and the U-Boot environment
+// (fw_printenv board / version, which is what the stock OTA scripts read). A field that
+// cannot be read is left empty, so all four fields are always present. On the K2 all of
+// these are "CR0CN200400C10" and "1.1.7.0" style strings.
+func (m *Manager) ModelVersion(ctx context.Context) string {
+	var sv struct {
+		Sys string `json:"sys_version"`
+		HW  string `json:"hw_version"`
+	}
+	if b, err := os.ReadFile(SystemVersionPath); err == nil {
+		json.Unmarshal(b, &sv)
+	}
+	board, version := sv.HW, sv.Sys
+	if out, err := m.Run(ctx, "fw_printenv", "board"); err == nil {
+		if v := envValue(out); v != "" {
+			board = v
+		}
+	}
+	if out, err := m.Run(ctx, "fw_printenv", "version"); err == nil {
+		if v := envValue(out); v != "" {
+			version = v
+		}
+	}
+	return fmt.Sprintf("printer hw ver:%s;printer sw ver:%s;DWIN hw ver:%s;DWIN sw ver:%s;", sv.HW, sv.Sys, board, version)
+}
+
+// envValue takes the value out of one fw_printenv line ("version=1.1.7.0").
+func envValue(out string) string {
+	out = strings.TrimSpace(out)
+	if i := strings.Index(out, "="); i >= 0 {
+		return strings.TrimSpace(out[i+1:])
+	}
+	return out
+}
+
 // DiskUsage returns size and free space of the filesystem holding path.
 func DiskUsage(path string) Disk {
 	d := Disk{Path: path}
@@ -325,6 +365,9 @@ func Beep(cfg config.SoundConfig, run wifi.Runner, seconds float64) error {
 	if seconds > 2 {
 		seconds = 2
 	}
+	// beep.sh exports the GPIO, which would cut a playing tune short: wait for it
+	tuneMu.Lock()
+	defer tuneMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_, err := run(ctx, cfg.BeepScript, strconv.FormatFloat(seconds, 'f', 2, 64))

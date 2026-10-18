@@ -27,6 +27,8 @@ type Client struct {
 	sensors []string
 	tick    int
 	motion  motion
+	stage   stageWatch
+	k2wake  chan struct{}
 }
 
 // Base returns the Moonraker base URL (used to derive the printer host for other services).
@@ -37,10 +39,11 @@ func New(base string, st *state.Store, l *log.Logger) *Client {
 		l = log.Default()
 	}
 	return &Client{
-		base:  strings.TrimRight(base, "/"),
-		hc:    &http.Client{Timeout: 8 * time.Second},
-		store: st,
-		log:   l,
+		base:   strings.TrimRight(base, "/"),
+		hc:     &http.Client{Timeout: 8 * time.Second},
+		store:  st,
+		log:    l,
+		k2wake: make(chan struct{}, 1),
 	}
 }
 
@@ -163,7 +166,14 @@ func (c *Client) Run(ctx context.Context, every time.Duration) {
 	for {
 		if err := c.poll(); err != nil {
 			c.log.Printf("moonraker: %v", err)
-			c.store.Update(func(s *state.Status) { s.Sources["moonraker"] = false; s.Printer.Connected = s.Sources["cxws"] })
+			// Moonraker may still answer while Klipper is down (startup, shutdown, error,
+			// disconnected): tell that apart from the printer being unreachable.
+			klippy, msg := c.klippyState()
+			c.store.Update(func(s *state.Status) {
+				s.Sources["moonraker"] = false // its numbers are stale until the query works again
+				s.Printer.Connected = s.Sources["cxws"] || klippy != ""
+				s.Probe.Klippy, s.Probe.KlippyMsg = klippy, msg
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -174,7 +184,37 @@ func (c *Client) Run(ctx context.Context, every time.Duration) {
 }
 
 var wanted = []string{"extruder", "heater_bed", "print_stats", "display_status", "virtual_sdcard", "toolhead", "fan", "gcode_move", "box",
-	"output_pin fan0", "output_pin fan1", "output_pin fan2"}
+	"output_pin fan0", "output_pin fan1", "output_pin fan2", "webhooks", "idle_timeout"}
+
+// klippyState asks Moonraker what Klipper is doing when the object query failed: "" when
+// Moonraker itself does not answer, else ready, startup, shutdown, error or disconnected, with
+// Klipper's own message when it has one.
+func (c *Client) klippyState() (string, string) {
+	var si result[struct {
+		KlippyConnected bool   `json:"klippy_connected"`
+		KlippyState     string `json:"klippy_state"`
+	}]
+	if err := c.get("/server/info", &si); err != nil {
+		return "", ""
+	}
+	st := si.Result.KlippyState
+	if !si.Result.KlippyConnected {
+		st = "disconnected"
+	}
+	if st == "" {
+		st = "disconnected"
+	}
+	var pi result[map[string]any]
+	if st != "disconnected" && c.get("/printer/info", &pi) == nil {
+		if v, ok := pi.Result["state"].(string); ok && v != "" {
+			st = v
+		}
+		if v, ok := pi.Result["state_message"].(string); ok {
+			return st, strings.TrimSpace(v)
+		}
+	}
+	return st, ""
+}
 
 // fanPins maps k2ctl fan keys to the K2's Klipper output pins (M106 P index):
 // fan0 = part (model) fan, fan1 = chassis/chamber fan, fan2 = auxiliary fan.
@@ -230,9 +270,15 @@ func (c *Client) poll() error {
 		}
 	}
 	c.tick++
+	c.watchFile(st)
+	firstLayer := c.firstLayer()
+	hint := c.hint()
 	c.store.Update(func(s *state.Status) {
 		s.Sources["moonraker"] = true
 		s.Printer.Connected = true
+		fillProbe(&s.Probe, st)
+		s.Probe.FirstLayer = firstLayer
+		s.Probe.Hint, s.Probe.HintAt, s.Probe.HintText = hint.key, hint.at, hint.text
 		for k, v := range sensors {
 			s.Sensors[k] = v
 		}

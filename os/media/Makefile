@@ -1,5 +1,5 @@
 # k2cam build. Needs Go 1.23 (no network after the first `make deps`).
-GO       ?= $(HOME)/.local/opt/go/bin/go
+GO       ?= $(shell command -v go 2>/dev/null || echo $(HOME)/.local/opt/go/bin/go)
 GOENV    := GOTOOLCHAIN=local GOPATH=$(HOME)/.cache/k2os-go GOFLAGS=-mod=readonly
 VERSION  ?= $(shell date +%Y.%m.%d)
 LDFLAGS  := -s -w -X main.version=$(VERSION)

@@ -16,6 +16,7 @@ import (
 	"github.com/sworrl/k2ctl/os/core/internal/cfs"
 	"github.com/sworrl/k2ctl/os/core/internal/config"
 	"github.com/sworrl/k2ctl/os/core/internal/gcodefile"
+	"github.com/sworrl/k2ctl/os/core/internal/materials"
 )
 
 // Step names, in run order. API.md lists them with their commands.
@@ -25,6 +26,7 @@ const (
 	StepPowerLossClear = "power_loss_clear"
 	StepCFSEnable      = "cfs_enable"
 	StepCFSMap         = "cfs_map"
+	StepLoadSlot       = "load_slot"
 	StepConflictCheck  = "conflict_check"
 	StepLight          = "light"
 	StepReset          = "reset"
@@ -44,7 +46,7 @@ const (
 
 // AllSteps is every step name, for config validation.
 var AllSteps = []string{StepValidate, StepMaterialCheck, StepPowerLossClear, StepCFSEnable, StepCFSMap,
-	StepConflictCheck, StepLight, StepReset, StepHomeXY, StepZReference, StepPlatformCheck, StepHeat,
+	StepLoadSlot, StepConflictCheck, StepLight, StepReset, StepHomeXY, StepZReference, StepPlatformCheck, StepHeat,
 	StepHomeZ, StepNozzleClean, StepWaitTemp, StepHomeZAccurate, StepBedMesh, StepPressureAdv,
 	StepPrepared, StepStart}
 
@@ -67,7 +69,14 @@ type Cmd struct {
 	Check func(map[string]any) error `json:"-"`
 	// WarnOnly makes an endpoint error a warning (logged) instead of a stop.
 	WarnOnly bool `json:"warn_only,omitempty"`
+	// Op is a k2core operation that decides at run time what to send (OpExec): OpLoadSlot
+	// with Args {"slot": "T1D"}.
+	Op   string         `json:"op,omitempty"`
+	Args map[string]any `json:"args,omitempty"`
 }
+
+// OpLoadSlot makes sure the toolhead holds Args["slot"] (see Service.loadSlotOp).
+const OpLoadSlot = "load_slot"
 
 type Step struct {
 	Name  string `json:"name"`
@@ -81,6 +90,10 @@ type Plan struct {
 	UseCFS   bool      `json:"use_cfs"`
 	Steps    []Step    `json:"steps"`
 	Problems []Problem `json:"problems"`
+	// LoadSlot is the physical slot the first extrusion uses (CFS jobs), "" otherwise.
+	LoadSlot string `json:"load_slot,omitempty"`
+	// Notes says why steps were left out or what a step will do, for the log and the caller.
+	Notes []string `json:"notes"`
 }
 
 // Blocked reports an error-severity problem.
@@ -133,7 +146,8 @@ func Build(in Input) (*Plan, error) {
 	if in.File == nil {
 		return nil, errors.New("no file info")
 	}
-	p := &Plan{Filename: in.Filename, Mode: in.Cfg.Mode, Problems: []Problem{}}
+	p := &Plan{Filename: in.Filename, Mode: in.Cfg.Mode, Problems: []Problem{}, Notes: []string{}}
+	note := func(format string, a ...any) { p.Notes = append(p.Notes, fmt.Sprintf(format, a...)) }
 	add := func(step, sev, format string, a ...any) {
 		if in.skipped(step) {
 			return
@@ -142,7 +156,12 @@ func Build(in Input) (*Plan, error) {
 	}
 	validate(in, add)
 	p.UseCFS = useCFS(in, add)
-	mapping := materialCheck(in, p.UseCFS, add)
+	mapping, mapNotes := materialCheck(in, p.UseCFS, add)
+	p.Notes = append(p.Notes, mapNotes...)
+	cfsContents(in, add)
+	if p.UseCFS {
+		p.LoadSlot = firstSlot(in)
+	}
 
 	if in.Observe {
 		return p, nil
@@ -154,6 +173,7 @@ func Build(in Input) (*Plan, error) {
 	case in.PowerLossKnown && in.PowerLoss == 0:
 		// Nothing pending. The endpoint was seen not to answer at all (QUESTIONS.md), so
 		// don't call it when there is nothing to clear.
+		note("%s left out: print_stats.power_loss is 0, nothing to clear", StepPowerLossClear)
 	case in.PowerLossKnown:
 		steps = append(steps, Step{Name: StepPowerLossClear, Cmds: []Cmd{{Endpoint: "pause_resume/cancel_continue_print"}}})
 	default:
@@ -168,14 +188,31 @@ func Build(in Input) (*Plan, error) {
 		}
 		if len(mapCmds) > 0 {
 			steps = append(steps, Step{Name: StepCFSMap, Cmds: mapCmds})
+		} else {
+			note("%s left out: every tool the job uses already maps where it should in the box map (or no slot map was given)", StepCFSMap)
 		}
-		steps = append(steps, Step{Name: StepConflictCheck, Cmds: []Cmd{{
-			Endpoint: "filament_conflict_check",
-			Params:   map[string]any{"printing_method": "cfs"},
-			Check:    conflictCheck,
-		}}})
+		// load_slot: the file may never select a tool (no T<n>, blank tool-change G-code), so
+		// nothing else loads the CFS slot; make sure the toolhead holds the slot the first
+		// extrusion uses. It decides at run time (toolhead sensor, the slot k2core loaded).
+		loading := p.LoadSlot != "" && !in.skipped(StepLoadSlot)
+		if p.LoadSlot != "" {
+			steps = append(steps, Step{Name: StepLoadSlot, Moves: true, Cmds: []Cmd{{Op: OpLoadSlot, Args: map[string]any{"slot": p.LoadSlot}}}})
+			note("%s: the first extrusion uses %s (%s); it is loaded unless the toolhead already holds it", StepLoadSlot, p.LoadSlot, firstToolText(in.File))
+		}
+		if loading {
+			// With filament in the toolhead filament_conflict_check reports "filament conflict
+			// (extruder, five_way)" every time [O 2026-10-18], and after load_slot it always is.
+			note("%s left out: load_slot leaves filament in the toolhead, and filament_conflict_check always reports a conflict then", StepConflictCheck)
+		} else {
+			steps = append(steps, Step{Name: StepConflictCheck, Cmds: []Cmd{{
+				Endpoint: "filament_conflict_check",
+				Params:   map[string]any{"printing_method": "cfs"},
+				Check:    conflictCheck,
+			}}})
+		}
 	} else if in.CFS.Present {
 		steps = append(steps, Step{Name: StepCFSEnable, Cmds: []Cmd{{Gcode: "BOX_ENABLE_CFS_PRINT ENABLE=0"}}})
+		note("CFS steps left out: this job prints from the external spool holder")
 	}
 	steps = append(steps,
 		Step{Name: StepLight, Cmds: []Cmd{{Gcode: "SET_PIN PIN=LED VALUE=1"}}},
@@ -227,6 +264,7 @@ func Build(in Input) (*Plan, error) {
 
 	for _, s := range steps {
 		if s.Name != StepStart && in.skipped(s.Name) {
+			note("%s left out: in the skip list", s.Name)
 			continue
 		}
 		p.Steps = append(p.Steps, s)
@@ -272,11 +310,48 @@ func validate(in Input, add func(step, sev, format string, a ...any)) {
 	if len(f.ToolsUsed) == 0 && len(f.FilamentTypes) > 1 {
 		add(st, "warning", "The file lists several filaments but has no tool changes.")
 	}
+	// the usual temperature range of each filament family (materials.go)
+	for _, t := range toolsOrFirst(f) {
+		if t < len(f.FilamentTypes) {
+			if note := materials.TempNote(f.FilamentTypes[t], f.ExtruderTemp); note != "" {
+				add(st, "warning", "T%d: %s.", t, note)
+			}
+		}
+	}
 }
 
-// useCFS decides between the CFS and the external rack.
+// toolsOrFirst is the tools the file uses, or T0 for a file with no tool lines.
+func toolsOrFirst(f *gcodefile.Info) []int {
+	if len(f.ToolsUsed) > 0 {
+		return f.ToolsUsed
+	}
+	if len(f.FilamentTypes) > 0 {
+		return []int{0}
+	}
+	return nil
+}
+
+// flexibleTools lists the tools whose filament the CFS cannot feed (TPU and friends).
+func flexibleTools(f *gcodefile.Info) []int {
+	var out []int
+	for _, t := range toolsOrFirst(f) {
+		if t < len(f.FilamentTypes) && materials.Flexible(f.FilamentTypes[t]) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// useCFS decides between the CFS and the external rack. Flexible filament never goes
+// through the CFS (materials.go): such a job prints from the external spool holder and the
+// CFS is switched off for it (BOX_ENABLE_CFS_PRINT ENABLE=0 in the cfs_enable step).
 func useCFS(in Input, add func(step, sev, format string, a ...any)) bool {
 	multi := len(in.File.ToolsUsed) > 1
+	flex := flexibleTools(in.File)
+	flexName := ""
+	if len(flex) > 0 {
+		flexName = in.File.FilamentTypes[flex[0]]
+	}
 	switch in.Cfg.CFS {
 	case "off":
 		if multi {
@@ -290,7 +365,22 @@ func useCFS(in Input, add func(step, sev, format string, a ...any)) bool {
 		if !in.CFS.Present {
 			add(StepCFSEnable, "error", "The CFS is required by core.json but is not connected.")
 		}
+		if len(flex) > 0 {
+			add(StepMaterialCheck, "error", "T%d is %s: the K2 CFS cannot feed flexible filament, and core.json forces the CFS (print.cfs \"on\"). Set it to auto or off and print from the external spool holder.", flex[0], flexName)
+		}
 		return true
+	}
+	if len(flex) > 0 {
+		if multi {
+			add(StepMaterialCheck, "error", "The file uses %d tools and T%d is %s: the K2 CFS cannot feed flexible filament, and a job from the external spool holder has one spool.", len(in.File.ToolsUsed), flex[0], flexName)
+			return false
+		}
+		if in.CFS.Present {
+			add(StepMaterialCheck, "warning", "T%d is %s: flexible filament is not supported by the K2 CFS, so this job prints from the external spool holder and the CFS is switched off for it. Make sure the %s spool is on the holder and fed to the extruder.", flex[0], flexName, flexName)
+		} else {
+			add(StepMaterialCheck, "warning", "T%d is %s: make sure the %s spool is on the external spool holder and fed to the extruder; the printer cannot check it.", flex[0], flexName, flexName)
+		}
+		return false
 	}
 	if in.CFS.Present {
 		return true
@@ -301,18 +391,83 @@ func useCFS(in Input, add func(step, sev, format string, a ...any)) bool {
 	return false
 }
 
-// materialCheck checks every used tool's slot and returns the BOX_MODIFY_TN pairs to send.
-func materialCheck(in Input, useCFS bool, add func(step, sev, format string, a ...any)) [][2]string {
-	if !useCFS {
-		return nil
+// cfsContents warns about what is sitting in the CFS whatever the file wants: flexible
+// filament in a bay (it binds in the hub the first time it is fed), and a damp unit holding
+// filament that absorbs water. Both are warnings; the standing fault 9009 covers the first
+// between jobs.
+func cfsContents(in Input, add func(step, sev, format string, a ...any)) {
+	if !in.CFS.Present {
+		return
 	}
+	for _, u := range in.CFS.Units {
+		if !u.Connected {
+			continue
+		}
+		for _, sl := range u.Slots {
+			if !sl.Loaded {
+				continue
+			}
+			if materials.Flexible(sl.MaterialType) {
+				add(StepMaterialCheck, "warning", "CFS bay %s holds %s: flexible filament is not supported by the K2 CFS and will bind in the hub if it is fed. Move it to the external spool holder.", sl.Name, sl.MaterialType)
+			}
+		}
+	}
+}
+
+// cfsTools is the tools a CFS job feeds: the T<n> the file uses, or T0 for a file with no
+// tool lines (Creality Print files from our presets have none: the first extrusion then
+// uses T0 through the box map). Before 2026-10-18 such a file got no cfs_map step at all.
+func cfsTools(f *gcodefile.Info) []int {
+	if len(f.ToolsUsed) > 0 {
+		return f.ToolsUsed
+	}
+	return []int{0}
+}
+
+// firstTool is the tool the first extrusion uses: the file's first T<n>, T0 without one.
+func firstTool(f *gcodefile.Info) int {
+	if len(f.ToolsUsed) == 0 {
+		return 0
+	}
+	if slices.Contains(f.ToolsUsed, f.FirstTool) {
+		return f.FirstTool
+	}
+	return f.ToolsUsed[0]
+}
+
+func firstToolText(f *gcodefile.Info) string {
+	if len(f.ToolsUsed) == 0 {
+		return "the file has no T<n>, so T0"
+	}
+	return fmt.Sprintf("the file's first tool T%d", firstTool(f))
+}
+
+// firstSlot maps the first tool through the slot map, then the box map: the physical slot.
+func firstSlot(in Input) string {
+	logical, err := cfs.ToolSlot(firstTool(in.File))
+	if err != nil {
+		return ""
+	}
+	if p, ok := in.SlotMap[logical]; ok {
+		return p
+	}
+	return in.CFS.Mapped(logical)
+}
+
+// materialCheck checks every used tool's slot and returns the BOX_MODIFY_TN pairs to send,
+// and notes on pairs left out.
+func materialCheck(in Input, useCFS bool, add func(step, sev, format string, a ...any)) ([][2]string, []string) {
+	if !useCFS {
+		return nil, nil
+	}
+	var notes []string
 	sev := "error"
 	if in.Cfg.AllowMaterialMismatch {
 		sev = "warning"
 	}
 	var pairs [][2]string
 	seenPhys := map[string]string{}
-	for _, t := range in.File.ToolsUsed {
+	for _, t := range cfsTools(in.File) {
 		logical, err := cfs.ToolSlot(t)
 		if err != nil {
 			add(StepMaterialCheck, "error", "%v.", err)
@@ -328,6 +483,8 @@ func materialCheck(in Input, useCFS bool, add func(step, sev, format string, a .
 		seenPhys[phys] = fmt.Sprintf("T%d", t)
 		if in.CFS.Mapped(logical) != phys {
 			pairs = append(pairs, [2]string{logical, phys})
+		} else if _, given := in.SlotMap[logical]; given {
+			notes = append(notes, fmt.Sprintf("cfs_map: T%d (%s) already maps to %s in the box map, no BOX_MODIFY_TN needed", t, logical, phys))
 		}
 		unit, slot, ok := in.CFS.Slot(phys)
 		switch {
@@ -344,6 +501,9 @@ func materialCheck(in Input, useCFS bool, add func(step, sev, format string, a .
 		}
 		have := slot.MaterialType
 		switch {
+		case materials.Flexible(have):
+			// never fed through the CFS, whatever the file says (materials.go)
+			add(StepMaterialCheck, "error", "T%d is mapped to %s, which holds %s: the K2 CFS cannot feed flexible filament. Move that spool to the external spool holder.", t, phys, have)
 		case want == "":
 			add(StepMaterialCheck, "warning", "The file has no filament type for T%d.", t)
 		case have == "":
@@ -351,8 +511,11 @@ func materialCheck(in Input, useCFS bool, add func(step, sev, format string, a .
 		case !sameMaterial(want, have):
 			add(StepMaterialCheck, sev, "T%d wants %s but slot %s holds %s.", t, want, phys, have)
 		}
+		if fam, ok := materials.Classify(want); ok && fam.Hygroscopic && unit.Humidity > materials.CFSHumidityWarn {
+			add(StepMaterialCheck, "warning", "T%d wants %s, which absorbs water, and CFS %d reads %.0f %% humidity. Dry the spool first or expect stringing and weak layers.", t, want, unit.ID, unit.Humidity)
+		}
 	}
-	return pairs
+	return pairs, notes
 }
 
 // sameMaterial compares type names loosely: "PLA" matches "Hyper PLA" and "PLA-CF" does not
@@ -432,6 +595,11 @@ type Exec interface {
 	Endpoint(ctx context.Context, method string, params map[string]any) (map[string]any, error)
 }
 
+// OpExec runs k2core operations (Cmd.Op). The service's executor implements it.
+type OpExec interface {
+	Op(ctx context.Context, op string, args map[string]any) error
+}
+
 // StepError says which step and command failed.
 type StepError struct {
 	Step string
@@ -490,6 +658,16 @@ func (r *Runner) runStep(ctx context.Context, s Step) error {
 			}
 			continue
 		}
+		if c.Op != "" {
+			ox, ok := r.Exec.(OpExec)
+			if !ok {
+				return &StepError{Step: s.Name, Cmd: c.Op, Err: errors.New("this executor cannot run k2core operations")}
+			}
+			if err := ox.Op(sctx, c.Op, c.Args); err != nil {
+				return &StepError{Step: s.Name, Cmd: c.Op, Err: err}
+			}
+			continue
+		}
 		res, err := r.Exec.Endpoint(sctx, c.Endpoint, c.Params)
 		if err == nil && c.Check != nil {
 			err = c.Check(res)
@@ -508,6 +686,9 @@ func (r *Runner) runStep(ctx context.Context, s Step) error {
 func (c Cmd) label() string {
 	if c.Gcode != "" {
 		return c.Gcode
+	}
+	if c.Op != "" {
+		return c.Op
 	}
 	return c.Endpoint
 }

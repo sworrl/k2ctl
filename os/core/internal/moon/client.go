@@ -245,6 +245,12 @@ func (c *Client) readLoop(ctx context.Context, conn *websocket.Conn) error {
 		case m.Method != "":
 			if h, ok := c.handlers[m.Method]; ok {
 				go c.serve(ctx, h, m)
+			} else if len(m.ID) > 0 && string(m.ID) != "null" {
+				// a request (it has an id) for a method this agent does not have: answer it, or
+				// Moonraker waits for ever and the caller (the screen) never hears back
+				c.log.Printf("moonraker: request for unknown method %s", m.Method)
+				go c.write(map[string]any{"jsonrpc": "2.0", "id": m.ID,
+					"error": &Error{Code: -32601, Message: "Method not found: " + m.Method}})
 			} else if c.opt.OnNotify != nil {
 				c.opt.OnNotify(m.Method, m.Params)
 			}

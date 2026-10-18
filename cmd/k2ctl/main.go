@@ -7,8 +7,12 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +24,7 @@ import (
 	"github.com/sworrl/k2ctl/internal/jobs"
 	"github.com/sworrl/k2ctl/internal/moonraker"
 	"github.com/sworrl/k2ctl/internal/profiles"
+	"github.com/sworrl/k2ctl/internal/share/publish"
 	"github.com/sworrl/k2ctl/internal/state"
 )
 
@@ -59,6 +64,7 @@ func main() {
 	go cxc.Run(ctx)
 	go mc.Run(ctx, *poll)
 	go mc.RunMotion(ctx)
+	go mc.RunK2Core(ctx, 3*time.Second)
 
 	if *jobsPath == "" {
 		*jobsPath = filepath.Join(filepath.Dir(*prof), "jobs.json")
@@ -66,9 +72,37 @@ func main() {
 	ledger := jobs.Open(*jobsPath, mc, cat, logger)
 	go ledger.Run(ctx.Done())
 
+	// share my print status: settings next to the profiles, the publisher runs for the
+	// life of the server and sends nothing until it is paired and turned on
+	shareStore, err := publish.OpenStore(filepath.Dir(*prof))
+	if err != nil {
+		logger.Fatalf("share: %v", err)
+	}
+	camHost := "127.0.0.1:8000"
+	if u, err := url.Parse(*moon); err == nil && u.Hostname() != "" {
+		camHost = net.JoinHostPort(u.Hostname(), "8000")
+	}
+	sharePub := publish.New(shareStore, publish.Sources{
+		Snapshot: store.Snapshot,
+		OpenGcode: func(path string) (io.ReadCloser, error) {
+			resp, err := mc.Open(path, "")
+			if err != nil {
+				return nil, err
+			}
+			if resp.StatusCode != 200 {
+				resp.Body.Close()
+				return nil, fmt.Errorf("moonraker: %s", resp.Status)
+			}
+			return resp.Body, nil
+		},
+		CamHost: camHost,
+		Log:     logger,
+	})
+	go sharePub.Run(ctx)
+
 	srv := &http.Server{
 		Addr:              *listen,
-		Handler:           (&api.Server{Store: store, CX: cxc, Moon: mc, Catalog: cat, Bays: bays, Jobs: ledger, CapturePath: *capture, WebDir: *webDir, Version: version, Log: logger}).Handler(),
+		Handler:           (&api.Server{Store: store, CX: cxc, Moon: mc, Catalog: cat, Bays: bays, Jobs: ledger, Share: sharePub, ShareStore: shareStore, CapturePath: *capture, WebDir: *webDir, Version: version, Log: logger}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	var tlsSrv *http.Server

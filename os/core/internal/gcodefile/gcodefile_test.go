@@ -1,6 +1,7 @@
 package gcodefile
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,28 @@ func TestMoveBeforeHome(t *testing.T) {
 	}
 	if in.StartPrintTemps {
 		t.Error("START_PRINT without temps")
+	}
+}
+
+func TestFirstTool(t *testing.T) {
+	in, _ := Parse(strings.NewReader(orca))
+	if in.FirstTool != 0 || in.ExtrudeBeforeTool {
+		t.Fatalf("orca: first %d extrude-first %v", in.FirstTool, in.ExtrudeBeforeTool)
+	}
+	const noTool = "MATERIAL_CHECK CANCEL=1\nSTART_PRINT EXTRUDER_TEMP=220 BED_TEMP=60\nM83\nG1 X1 E-0.8\nG1 X10 E5\nG1 X20 E1\n"
+	in, _ = Parse(strings.NewReader(noTool))
+	if in.FirstTool != -1 || !in.ExtrudeBeforeTool {
+		t.Fatalf("no tool: first %d extrude-first %v", in.FirstTool, in.ExtrudeBeforeTool)
+	}
+	const late = "G92 E0\nG1 X10 E2.5 ; purge\nT2\nG1 X20 E3\n"
+	in, _ = Parse(strings.NewReader(late))
+	if in.FirstTool != 2 || !in.ExtrudeBeforeTool {
+		t.Fatalf("extrudes before T2: first %d extrude-first %v", in.FirstTool, in.ExtrudeBeforeTool)
+	}
+	dir := t.TempDir()
+	path := dir + "/x.gcode"
+	os.WriteFile(path, []byte("; c\nT3\nG1 X1 E1\n"), 0o644)
+	if tool, ef, err := ReadStart(path); err != nil || tool != 3 || ef {
+		t.Fatalf("ReadStart %d %v %v", tool, ef, err)
 	}
 }

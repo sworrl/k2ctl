@@ -9,12 +9,15 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sworrl/k2ctl/os/core/internal/cfs"
+	"github.com/sworrl/k2ctl/os/core/internal/config"
 	"github.com/sworrl/k2ctl/os/core/internal/faults"
 	"github.com/sworrl/k2ctl/os/core/internal/gcodefile"
+	"github.com/sworrl/k2ctl/os/core/internal/materials"
 	"github.com/sworrl/k2ctl/os/core/internal/moon"
 	"github.com/sworrl/k2ctl/os/core/internal/prep"
 	"github.com/sworrl/k2ctl/os/core/internal/printer"
@@ -23,31 +26,55 @@ import (
 
 func (s *Service) registerMethods() {
 	h := map[string]moon.Handler{
-		"k2core_status":        func(context.Context, json.RawMessage) (any, error) { return s.Status(), nil },
-		"k2core_print_start":   s.mPrintStart,
-		"k2core_print_check":   s.mPrintCheck,
-		"k2core_print_cancel":  s.mPrintCancel,
-		"k2core_print_request": s.mPrintRequest,
-		"k2core_cfs_map":       s.mCFSMap,
-		"k2core_cfs_set":       s.mCFSSet,
-		"k2core_cfs_action":    s.mCFSAction,
-		"k2core_fault_list":    s.mFaultList,
-		"k2core_fault_clear":   s.mFaultClear,
-		"k2core_power_loss":    s.mPowerLoss,
-		"k2core_confirm":       s.mConfirm,
-		"k2core_beep":          s.mBeep,
-		"k2core_light":         s.mLight,
-		"k2core_wifi_status":   s.mWifiStatus,
-		"k2core_wifi_scan":     s.mWifiScan,
-		"k2core_wifi_connect":  s.mWifiConnect,
-		"k2core_wifi_forget":   s.mWifiForget,
-		"k2core_system_info":   s.mSystemInfo,
-		"k2core_system_reboot": s.mSystemReboot,
-		"k2core_system_logs":   s.mSystemLogs,
-		"k2core_system_update": s.mSystemUpdate,
-		"k2core_config_get":    func(context.Context, json.RawMessage) (any, error) { return s.cfg.Redacted(), nil },
+		"k2core_status":            func(context.Context, json.RawMessage) (any, error) { return s.Status(), nil },
+		"k2core_print_start":       s.mPrintStart,
+		"k2core_print_check":       s.mPrintCheck,
+		"k2core_print_cancel":      s.mPrintCancel,
+		"k2core_print_load_resume": s.mPrintLoadResume,
+		"k2core_print_request":     s.mPrintRequest,
+		"k2core_cfs_map":           s.mCFSMap,
+		"k2core_cfs_set":           s.mCFSSet,
+		"k2core_cfs_action":        s.mCFSAction,
+		"k2core_fault_list":        s.mFaultList,
+		"k2core_fault_clear":       s.mFaultClear,
+		"k2core_power_loss":        s.mPowerLoss,
+		"k2core_confirm":           s.mConfirm,
+		"k2core_beep":              s.mBeep,
+		"k2core_light":             s.mLight,
+		"k2core_wifi_status":       s.mWifiStatus,
+		"k2core_wifi_scan":         s.mWifiScan,
+		"k2core_wifi_connect":      s.mWifiConnect,
+		"k2core_wifi_forget":       s.mWifiForget,
+		"k2core_system_info":       s.mSystemInfo,
+		"k2core_system_reboot":     s.mSystemReboot,
+		"k2core_system_logs":       s.mSystemLogs,
+		"k2core_system_update":     s.mSystemUpdate,
+		"k2core_config_get":        func(context.Context, json.RawMessage) (any, error) { return s.cfg.Redacted(), nil },
+		"k2core_material_rules": func(context.Context, json.RawMessage) (any, error) {
+			return map[string]any{"families": materials.Rules(), "cfs_humidity_warn": materials.CFSHumidityWarn}, nil
+		},
+		"k2core_tunes": func(context.Context, json.RawMessage) (any, error) {
+			return map[string]any{"tunes": sysinfo.Tunes(), "names": sysinfo.TuneNames(""),
+				"complete_names": sysinfo.TuneNames("complete"), "alert_names": sysinfo.TuneNames("alert"),
+				"complete": s.cfg.Sound.CompleteTune, "start": s.cfg.Sound.StartTune, "fault": s.cfg.Sound.FaultTune,
+				"load": s.cfg.Sound.LoadTune, "unclog": s.cfg.Sound.UnclogTune}, nil
+		},
+		"k2core_sound":           s.mSound,
+		"k2core_unclog_heat":     s.mUnclogHeat,
+		"k2core_unclog_jog":      s.mUnclogJog,
+		"k2core_unclog_stop":     s.mUnclogStop,
+		"k2core_unclog_move":     s.mUnclogMove,
+		"k2core_unclog_home":     s.mUnclogHome,
+		"k2core_unclog_routine":  s.mUnclogRoutine,
+		"k2core_unclog_answer":   s.mUnclogAnswer,
+		"k2core_unclog_cancel":   s.mUnclogCancel,
+		"k2core_unclog_material": s.mUnclogMaterial,
+		"k2core_unclog_unlock":   s.mUnclogUnlock,
 	}
 	for name, fn := range h {
+		if strings.HasPrefix(name, "k2core_unclog_") {
+			fn = s.logUnclogCall(name, fn)
+		}
 		s.mr.Handle(name, fn)
 	}
 }
@@ -143,7 +170,7 @@ func (s *Service) mPrintCheck(ctx context.Context, raw json.RawMessage) (any, er
 		return nil, err
 	}
 	return map[string]any{"ok": !p.Blocked(), "filename": p.Filename, "mode": p.Mode,
-		"steps": p.StepNames(), "problems": p.Problems, "file": info}, nil
+		"steps": p.StepNames(), "problems": p.Problems, "file": info, "notes": p.Notes, "load_slot": p.LoadSlot}, nil
 }
 
 func (s *Service) mPrintStart(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -162,6 +189,24 @@ func (s *Service) mPrintRequest(ctx context.Context, raw json.RawMessage) (any, 
 		return nil, err
 	}
 	res, err := s.StartPrint(startArgs{Filename: a.Filename})
+	s.reportBlockedStart(a.Filename, res, err)
+	return res, err
+}
+
+// startPrintFor starts a print for a caller that has no reply channel of its own (the device
+// socket, like the hook): a refusal or a blocked start is recorded as fault 9003 so the screen
+// says why, and comes back as the error.
+func (s *Service) startPrintFor(a startArgs) error {
+	res, err := s.StartPrint(a)
+	if msg := s.reportBlockedStart(a.Filename, res, err); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+// reportBlockedStart records fault 9003 when a start was refused or blocked and returns the
+// message, "" when the print started.
+func (s *Service) reportBlockedStart(filename string, res any, err error) string {
 	msg := ""
 	if err != nil {
 		msg = err.Error()
@@ -176,11 +221,11 @@ func (s *Service) mPrintRequest(ctx context.Context, raw json.RawMessage) (any, 
 	}
 	if msg != "" {
 		rec := faults.NewRecord(faults.CodePrepFailed, s.now())
-		rec.RawMsg = a.Filename + ": not started. " + msg
-		rec.Values = []any{a.Filename}
+		rec.RawMsg = filename + ": not started. " + msg
+		rec.Values = []any{filename}
 		s.addFault(rec)
 	}
-	return res, err
+	return msg
 }
 
 // StartPrint checks and starts the prep in the background.
@@ -194,6 +239,9 @@ func (s *Service) StartPrint(a startArgs) (any, error) {
 	}
 	if s.busy() {
 		return nil, moon.Errf(409, "a print start, load or unload is already running")
+	}
+	if s.unclog.Busy() {
+		return nil, moon.Errf(409, "a heat-and-unclog operation is running: stop it first")
 	}
 	if sn.PowerLossPending() && !a.DiscardPowerLoss {
 		return nil, moon.Errf(409, "a power-loss resume is pending: resume or discard it first (k2core_power_loss), or pass discard_power_loss")
@@ -231,9 +279,12 @@ func (s *Service) StartPrint(a startArgs) (any, error) {
 	s.mu.Unlock()
 	s.emit("prep")
 	s.log.Printf("print %s: prep started, mode %s, steps %v", p.Filename, p.Mode, p.StepNames())
+	for _, n := range p.Notes {
+		s.log.Printf("print %s: %s", p.Filename, n)
+	}
 	go s.runPrep(pctx, p)
 	return map[string]any{"started": true, "filename": p.Filename, "mode": p.Mode,
-		"steps": p.StepNames(), "problems": p.Problems}, nil
+		"steps": p.StepNames(), "problems": p.Problems, "notes": p.Notes, "load_slot": p.LoadSlot}, nil
 }
 
 type prepExec struct{ s *Service }
@@ -335,15 +386,21 @@ func (s *Service) runPrep(ctx context.Context, p *prep.Plan) {
 	s.emit("prep")
 }
 
+// mPrintCancel stops k2core's print start when one runs, otherwise cancels a running or
+// paused print (cancelPrint).
 func (s *Service) mPrintCancel(ctx context.Context, raw json.RawMessage) (any, error) {
 	s.mu.Lock()
 	cancel := s.prepCancel
 	s.mu.Unlock()
-	if cancel == nil {
-		return nil, moon.Errf(409, "no print start is running")
+	if cancel != nil {
+		cancel(errPrepCancelled)
+		return map[string]any{"aborting": true, "what": "prep"}, nil
 	}
-	cancel(errPrepCancelled)
-	return map[string]any{"aborting": true}, nil
+	sn := s.st.Snapshot()
+	if sn.Active() {
+		return s.cancelPrint(ctx, sn.PrintState())
+	}
+	return nil, moon.Errf(409, "no print start or print is running (print is %q)", sn.PrintState())
 }
 
 // ---- CFS ----
@@ -371,6 +428,8 @@ type cfsArgs struct {
 	Material string `json:"material"`
 	Color    string `json:"color"`
 	Action   string `json:"action"`
+	// ClearError sends BOX_ERROR_CLEAR before a load or unload (the retry after a failure).
+	ClearError bool `json:"clear_error"`
 }
 
 func (a cfsArgs) slotLetter() (byte, error) {
@@ -441,6 +500,9 @@ func (s *Service) mCFSAction(ctx context.Context, raw json.RawMessage) (any, err
 		if !idle {
 			return nil, moon.Errf(403, "refresh only when idle")
 		}
+		if !cfsUnitConnected(cfs.FromSnapshot(sn), *a.Box) {
+			return nil, moon.Errf(409, "CFS unit %d is not connected", *a.Box)
+		}
 		cmds = []string{fmt.Sprintf("BOX_INFO_REFRESH ADDR=%d NUM=%d", *a.Box, mask)}
 	case "retry":
 		if ps != "paused" {
@@ -465,7 +527,11 @@ func (s *Service) mCFSAction(ctx context.Context, raw json.RawMessage) (any, err
 		v := map[string]int{"auto_refill_on": 1, "auto_refill_off": 0}[a.Action]
 		cmds = []string{fmt.Sprintf("BOX_ENABLE_AUTO_REFILL ENABLE=%d", v)}
 	case "load", "unload":
+		// no box: a load means the rack, an unload means the CFS (the old shape of the call)
 		box := 0
+		if a.Action == "unload" {
+			box = -1
+		}
 		if a.Box != nil {
 			box = *a.Box
 		}
@@ -477,7 +543,7 @@ func (s *Service) mCFSAction(ctx context.Context, raw json.RawMessage) (any, err
 			}
 			letter = l
 		}
-		return s.startCFSOp(a.Action, box, letter)
+		return s.startCFSOp(a.Action, box, letter, a.ClearError)
 	case "cancel":
 		if err := s.cancelCFSOp(); err != nil {
 			return nil, err
@@ -661,12 +727,172 @@ func (s *Service) mLight(ctx context.Context, raw json.RawMessage) (any, error) 
 	return map[string]any{"level": level, "ramp_ms": ramp.Milliseconds()}, nil
 }
 
+// mSound changes the sound settings and keeps them in core.json: the finish tune (a preset
+// name, notes, or "" for the plain beep) and the on/off switches.
+func (s *Service) mSound(ctx context.Context, raw json.RawMessage) (any, error) {
+	var a struct {
+		CompleteTune *string  `json:"complete_tune"`
+		StartTune    *string  `json:"start_tune"`
+		FaultTune    *string  `json:"fault_tune"`
+		LoadTune     *string  `json:"load_tune"`
+		UnclogTune   *string  `json:"unclog_tune"`
+		OnStart      *bool    `json:"on_start"`
+		OnLoad       *bool    `json:"on_load"`
+		TuneShift    *string  `json:"tune_shift"`
+		TuneTempo    *float64 `json:"tune_tempo"`
+		TuneVolume   *int     `json:"tune_volume"`
+		OnComplete   *bool    `json:"on_complete"`
+		OnFault      *bool    `json:"on_fault"`
+		Enabled      *bool    `json:"enabled"`
+	}
+	if err := decode(raw, &a); err != nil {
+		return nil, err
+	}
+	values := map[string]any{}
+	if a.TuneVolume != nil {
+		if *a.TuneVolume < 1 || *a.TuneVolume > 50 {
+			return nil, moon.Errf(400, "tune_volume must be 1..50 (percent duty, 50 loudest)")
+		}
+		values["tune_volume"] = *a.TuneVolume
+	}
+	if a.TuneShift != nil {
+		t := strings.TrimSpace(*a.TuneShift)
+		if t != "" && t != "auto" {
+			if _, err := strconv.Atoi(strings.TrimPrefix(t, "+")); err != nil {
+				return nil, moon.Errf(400, "tune_shift must be auto or semitones")
+			}
+		}
+		values["tune_shift"] = t
+	}
+	if a.TuneTempo != nil {
+		if *a.TuneTempo < 0.25 || *a.TuneTempo > 4 {
+			return nil, moon.Errf(400, "tune_tempo must be 0.25..4")
+		}
+		values["tune_tempo"] = *a.TuneTempo
+	}
+	for key, v := range map[string]*string{"complete_tune": a.CompleteTune, "start_tune": a.StartTune, "fault_tune": a.FaultTune, "load_tune": a.LoadTune, "unclog_tune": a.UnclogTune} {
+		if v == nil {
+			continue
+		}
+		t := strings.TrimSpace(*v)
+		if t != "" {
+			if _, err := sysinfo.ParseTune(t); err != nil {
+				return nil, moon.Errf(400, "%s: %v", key, err)
+			}
+		}
+		values[key] = t
+	}
+	if a.OnStart != nil {
+		values["on_start"] = *a.OnStart
+	}
+	if a.OnLoad != nil {
+		values["on_load"] = *a.OnLoad
+	}
+	if a.OnComplete != nil {
+		values["on_complete"] = *a.OnComplete
+	}
+	if a.OnFault != nil {
+		values["on_fault"] = *a.OnFault
+	}
+	if a.Enabled != nil {
+		values["enabled"] = *a.Enabled
+	}
+	if len(values) == 0 {
+		return nil, moon.Errf(400, "nothing to change: complete_tune, start_tune, fault_tune, load_tune, unclog_tune, tune_shift, tune_tempo, on_start, on_complete, on_fault or enabled")
+	}
+	if s.cfg.Path != "" {
+		if err := config.Patch(s.cfg.Path, "sound", values); err != nil {
+			return nil, moon.Errf(500, "saving core.json: %v", err)
+		}
+	}
+	s.mu.Lock()
+	if a.CompleteTune != nil {
+		s.cfg.Sound.CompleteTune = values["complete_tune"].(string)
+	}
+	if a.StartTune != nil {
+		s.cfg.Sound.StartTune = values["start_tune"].(string)
+	}
+	if a.FaultTune != nil {
+		s.cfg.Sound.FaultTune = values["fault_tune"].(string)
+	}
+	if a.OnStart != nil {
+		s.cfg.Sound.OnStart = *a.OnStart
+	}
+	if a.LoadTune != nil {
+		s.cfg.Sound.LoadTune = values["load_tune"].(string)
+	}
+	if a.OnLoad != nil {
+		s.cfg.Sound.OnLoad = *a.OnLoad
+	}
+	if a.UnclogTune != nil {
+		s.cfg.Sound.UnclogTune = values["unclog_tune"].(string)
+	}
+	if a.TuneShift != nil {
+		s.cfg.Sound.TuneShift = values["tune_shift"].(string)
+	}
+	if a.TuneTempo != nil {
+		s.cfg.Sound.TuneTempo = *a.TuneTempo
+	}
+	if a.TuneVolume != nil {
+		s.cfg.Sound.TuneVolume = *a.TuneVolume
+	}
+	if a.OnComplete != nil {
+		s.cfg.Sound.OnComplete = *a.OnComplete
+	}
+	if a.OnFault != nil {
+		s.cfg.Sound.OnFault = *a.OnFault
+	}
+	if a.Enabled != nil {
+		s.cfg.Sound.Enabled = *a.Enabled
+	}
+	snd := s.cfg.Sound
+	s.mu.Unlock()
+	return map[string]any{"ok": true, "sound": snd}, nil
+}
+
 func (s *Service) mBeep(ctx context.Context, raw json.RawMessage) (any, error) {
 	a := struct {
 		Seconds float64 `json:"seconds"`
+		Tune    string  `json:"tune"`   // notes, see sysinfo.ParseTune; "complete" plays the finish jingle
+		Shift   *string `json:"shift"`  // this play only: "auto" or semitones, over sound.tune_shift
+		Tempo   float64 `json:"tempo"`  // this play only: 1 as written, 1.25 a quarter faster
+		Volume  int     `json:"volume"` // this play only: 1..50 percent duty
 	}{Seconds: 0.1}
 	if err := decode(raw, &a); err != nil {
 		return nil, err
+	}
+	if a.Tune != "" {
+		switch a.Tune {
+		case "complete":
+			a.Tune = s.cfg.Sound.CompleteTune
+		case "start":
+			a.Tune = s.cfg.Sound.StartTune
+		case "fault":
+			a.Tune = s.cfg.Sound.FaultTune
+		case "load":
+			a.Tune = s.cfg.Sound.LoadTune
+		case "unclog":
+			a.Tune = s.cfg.Sound.UnclogTune
+		}
+		if _, err := sysinfo.ParseTune(a.Tune); err != nil {
+			return nil, moon.Errf(400, "%v", err)
+		}
+		snd := s.cfg.Sound
+		if a.Shift != nil {
+			snd.TuneShift = *a.Shift
+		}
+		if a.Tempo > 0.25 && a.Tempo < 4 {
+			snd.TuneTempo = a.Tempo
+		}
+		if a.Volume >= 1 && a.Volume <= 50 {
+			snd.TuneVolume = a.Volume
+		}
+		tctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		if err := sysinfo.PlayTune(tctx, snd, a.Tune); err != nil {
+			return nil, moon.Errf(500, "%v", err)
+		}
+		return map[string]any{"ok": true, "tune": a.Tune, "shift": snd.TuneShift}, nil
 	}
 	if err := sysinfo.Beep(s.cfg.Sound, s.Exec, a.Seconds); err != nil {
 		return nil, moon.Errf(500, "%v", err)

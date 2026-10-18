@@ -19,6 +19,9 @@ var Objects = []string{
 	"filament_switch_sensor filament_sensor", "filament_switch_sensor filament_sensor_2",
 	"toolhead", "gcode_move", "display_status", "exclude_object", "output_pin LED",
 	"output_pin fan0", "output_pin fan1", "output_pin fan2",
+	// feed watchdog: live_extruder_velocity, the strain gauge placeholder, the hotend fan
+	// (a heater covariate) and fan RPMs (logged)
+	"motion_report", "prtouch_v3", "heater_fan hotend_fan", "fan_feedback",
 	"gcode_macro SDCARD_PRINT_FILE",
 }
 

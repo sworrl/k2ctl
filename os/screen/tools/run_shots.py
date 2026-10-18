@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Starts the fake printer, runs the desktop build's screenshot walk, stops the fake. Then a
 second, short run against `fake_printer.py --done` (finished job at 100 %, k2core faults,
-SIGCONT repaint), and a third against the plain fake for the idle power-down (`--case sleep`,
-no screenshots). Extra arguments go to fake_printer.py (e.g. --no-k2core)."""
+SIGCONT repaint), a third against the plain fake for the idle power-down (`--case sleep`,
+no screenshots), a fourth against `--idle` for Heat & unclog (`--case unclog`: every button
+tapped and checked at the fake k2core), and a fifth against `--idle` for the hand-clearing
+guide (`--case guide`), and a sixth against `--emptyhead` (`--case emptyhead`: k2core's
+empty-toolhead pause, Load and resume tapped and checked). Extra arguments go to fake_printer.py (e.g. --no-k2core)."""
 import subprocess, sys, time
 
 
@@ -23,4 +26,7 @@ rc = run(sys.argv[1:], [])
 if "--no-k2core" not in sys.argv:
     rc = run(sys.argv[1:], ["--case", "sleep"]) or rc
     rc = run(sys.argv[1:] + ["--done"], ["--case", "done"]) or rc
+    rc = run(sys.argv[1:] + ["--idle"], ["--case", "unclog"]) or rc
+    rc = run(sys.argv[1:] + ["--idle"], ["--case", "guide"]) or rc
+    rc = run(sys.argv[1:] + ["--emptyhead"], ["--case", "emptyhead"]) or rc
 sys.exit(rc)

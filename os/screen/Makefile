@@ -7,7 +7,7 @@
 
 LVGL_TAG  := v9.2.2
 CJSON_TAG := v1.7.18
-ZIG       ?= $(HOME)/.local/opt/zig/zig
+ZIG       ?= $(shell command -v zig 2>/dev/null || echo $(HOME)/.local/opt/zig/zig)
 HOSTCC    ?= cc
 PYTHON    ?= python3
 

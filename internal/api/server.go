@@ -23,6 +23,8 @@ import (
 	"github.com/sworrl/k2ctl/internal/jobs"
 	"github.com/sworrl/k2ctl/internal/moonraker"
 	"github.com/sworrl/k2ctl/internal/profiles"
+	"github.com/sworrl/k2ctl/internal/share/publish"
+	"github.com/sworrl/k2ctl/internal/stage"
 	"github.com/sworrl/k2ctl/internal/state"
 )
 
@@ -41,12 +43,24 @@ type Server struct {
 	lightKnown  bool          // lightLevel read from the printer at least once
 	lightCancel chan struct{} // closes to stop a fade in progress
 	Jobs        *jobs.Ledger  // print ledger with costs; may be nil
+	// Share is the "share my print status" publisher and ShareStore its settings; nil
+	// when the build has no state directory (desktop runs without -profiles).
+	Share      *publish.Publisher
+	ShareStore *publish.Store
 	// CapturePath overrides where the printer AI's capture BMP is read from (tests, desktop runs).
 	CapturePath string
 	WebDir      string
 	Version     string
 	Log         *log.Logger
 	up          websocket.Upgrader
+	stageOnce   sync.Once
+	stages      *stage.Tracker
+}
+
+// tracker is the stage tracker, made on first use so a Server literal needs no setup.
+func (s *Server) tracker() *stage.Tracker {
+	s.stageOnce.Do(func() { s.stages = stage.New() })
+	return s.stages
 }
 
 func (s *Server) Handler() http.Handler {
@@ -79,6 +93,15 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/files", s.files)
 	mux.HandleFunc("GET /api/files/gcode", s.gcodeFile)
+	// share my print status (docs/share.md) and the k2cam pictures behind it
+	mux.HandleFunc("GET /api/share", s.shareGet)
+	mux.HandleFunc("POST /api/share", s.shareSet)
+	mux.HandleFunc("POST /api/share/link", s.shareLink)
+	mux.HandleFunc("DELETE /api/share/link", s.shareUnlink)
+	mux.HandleFunc("POST /api/share/test", s.shareTest)
+	mux.HandleFunc("GET /api/timelapse/frames", s.timelapseFrames)
+	mux.HandleFunc("GET /api/timelapse/frame/{n}", s.timelapseFrame) // n is "12.jpg", "12" or "latest"
+	mux.HandleFunc("GET /api/camera/snapshot.jpg", s.cameraSnapshot)
 	mux.HandleFunc("GET /api/temps/history", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"step_s": 2, "samples": s.Store.History()})
 	})
@@ -123,6 +146,7 @@ func (s *Server) snapshot() state.Status {
 	snap := s.Store.Snapshot()
 	snap.FanCtrl = s.fanCtrl(snap)
 	checkProgress(&snap.Job)
+	snap.Stage = s.tracker().Stage(snap, time.Now())
 	for bi := range snap.CFS.Boxes {
 		box := &snap.CFS.Boxes[bi]
 		for si := range box.Slots {
@@ -217,10 +241,12 @@ func (s *Server) ws(w http.ResponseWriter, r *http.Request) {
 }
 
 // sensors returns the verbose view only: raw Klipper sensor objects plus the
-// raw scalar fields from the Creality device socket.
+// raw scalar fields from the Creality device socket, and the raw inputs the stage
+// was worked out from ("stage_probe", for checking the inference).
 func (s *Server) sensors(w http.ResponseWriter, r *http.Request) {
 	snap := s.Store.Snapshot()
-	writeJSON(w, 200, map[string]any{"sensors": snap.Sensors, "device": snap.Device, "temps": snap.Temps, "fans": snap.Fans, "updated_at": snap.UpdatedAt})
+	writeJSON(w, 200, map[string]any{"sensors": snap.Sensors, "device": snap.Device, "temps": snap.Temps, "fans": snap.Fans, "updated_at": snap.UpdatedAt,
+		"stage_probe": snap.Probe})
 }
 
 func (s *Server) listProfiles(w http.ResponseWriter, r *http.Request) {
@@ -295,11 +321,16 @@ func (s *Server) setMaterial(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, fmt.Errorf("unknown profile %q", req.Profile))
 			return
 		}
-		// CFS bays (box type 0) refuse materials the CFS cannot feed unless forced;
-		// the external spool holder (type 1) takes anything.
-		if ok, reason := p.CFSOK(); !ok && box.Type == 0 && !req.Force {
-			writeJSON(w, 409, map[string]any{"error": fmt.Sprintf("%s %s is not CFS-compatible: %s", p.Vendor, p.Name, reason),
-				"cfs_incompatible": true, "reason": reason, "slot": slot.Label})
+		// CFS bays (box type 0) refuse materials the CFS cannot feed; the external spool
+		// holder (type 1) takes anything. Flexible filament is a hard refusal (no force): the
+		// K2 CFS does not support it and it binds in the hub. Other rules can be forced.
+		if ok, reason := p.CFSOK(); !ok && box.Type == 0 && (!req.Force || p.Flexible()) {
+			hard := p.Flexible()
+			msg := fmt.Sprintf("%s %s is not CFS-compatible: %s", p.Vendor, p.Name, reason)
+			if hard {
+				msg = fmt.Sprintf("%s %s is flexible filament: the K2 CFS cannot feed it. Load it on the external spool holder.", p.Vendor, p.Name)
+			}
+			writeJSON(w, 409, map[string]any{"error": msg, "cfs_incompatible": true, "hard": hard, "reason": reason, "slot": slot.Label})
 			return
 		}
 		m.Vendor, m.Type, m.Name = p.Vendor, p.Type, p.Name
@@ -404,6 +435,7 @@ func (s *Server) printAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Printf("print: %s", r.PathValue("action"))
+	s.tracker().Asked(r.PathValue("action"))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

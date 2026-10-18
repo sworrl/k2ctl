@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,9 +41,19 @@ type Backend interface {
 	// ModifyMaterial sets a slot's material (6-digit code or type name) and colour, then
 	// refreshes the slot. box 0 is the external rack. Refused while printing.
 	ModifyMaterial(ctx context.Context, box int, slot byte, material, color string) error
+	// CFSAction runs a safe CFS or rack operation ("load", "unload", "refresh").
+	CFSAction(ctx context.Context, box int, slot byte, action string) error
 	// Light fades the chamber light to level 0..1; ramp < 0 means the default.
 	Light(level float64, ramp time.Duration)
+	// StartPrint runs k2core's own print start (every check, the CFS slot map, the prep) for a
+	// file in the gcodes folder. A refused or blocked start comes back as an error naming why.
+	StartPrint(ctx context.Context, filename string, slotMap map[string]string, from string) error
 }
+
+// keepAlive is the longest a client goes without a frame. Creality Print's device page drops
+// and reopens its socket after 20 s of silence (the stock server pushes bedTemp1 and
+// printLeftTime continuously while idle), so a quiet printer gets a small frame this often.
+var keepAlive = 8 * time.Second
 
 type Server struct {
 	cfg      config.DevSockConfig
@@ -56,20 +67,47 @@ type Server struct {
 	clients map[*client]bool
 	up      websocket.Upgrader
 	servers []*http.Server
+
+	// match holds the colorMatch Creality Print sends for a file just before it starts it,
+	// keyed by the file name in the gcodes folder.
+	matchMu sync.Mutex
+	match   map[string]colorMatch
+
+	// announceWait bounds how long announceUpload waits for Moonraker to list a new file.
+	announceWait time.Duration
+
+	// modelVersion is the stock "printer hw ver:...;...;DWIN sw ver:<version>;" string sent
+	// in every state frame. Creality Print's send dialog reads the text after its last ":"
+	// right before it sends the print command, and throws when the key is missing, which
+	// leaves the dialog on "Prepare to jump to details" with no print started.
+	modelVersion string
+	// eta keeps printLeftTime counting down between the slicer's progress updates.
+	eta Countdown
+}
+
+// colorMatch is one file's tool-to-bay choice from Creality Print, as a k2core slot map.
+type colorMatch struct {
+	slots map[string]string
+	at    time.Time
 }
 
 type client struct {
-	conn *websocket.Conn
-	from string
-	wmu  sync.Mutex
-	last map[string]any
+	conn     *websocket.Conn
+	from     string
+	wmu      sync.Mutex
+	lastSend time.Time
+	last     map[string]any
 }
 
 func New(cfg *config.Config, b Backend, l *log.Logger) *Server {
 	s := &Server{
 		cfg: cfg.DevSock, print: cfg.Print, gcodes: cfg.Paths.Gcodes, b: b, log: l,
 		clients:  map[*client]bool{},
+		match:    map[string]colorMatch{},
 		identity: func() (string, string) { return "", "" },
+
+		announceWait: 8 * time.Second,
+		modelVersion: EmptyModelVersion,
 	}
 	s.up = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	return s
@@ -77,6 +115,25 @@ func New(cfg *config.Config, b Backend, l *log.Logger) *Server {
 
 // SetIdentity sets how /info gets the serial and MAC when expose_identity is on.
 func (s *Server) SetIdentity(f func() (string, string)) { s.identity = f }
+
+// EmptyModelVersion is the stock shape with every field empty: still a string, so the app
+// never trips over a missing key.
+const EmptyModelVersion = "printer hw ver:;printer sw ver:;DWIN hw ver:;DWIN sw ver:;"
+
+// SetModelVersion sets the modelVersion string (sysinfo.Manager.ModelVersion). Call before
+// Start; an empty value keeps EmptyModelVersion.
+func (s *Server) SetModelVersion(v string) {
+	if v != "" {
+		s.modelVersion = v
+	}
+}
+
+// state is BuildState plus the per-server keys (modelVersion).
+func (s *Server) state() map[string]any {
+	st := buildState(s.b.Snapshot(), s.print, &s.eta)
+	st["modelVersion"] = s.modelVersion
+	return st
+}
 
 // Handler is the HTTP handler for the port-80 side (WebSocket on any path too).
 func (s *Server) Handler() http.Handler {
@@ -235,8 +292,48 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		s.log.Printf("devsock: upload %s (%d bytes) from %s", safe, n, r.RemoteAddr)
 		writeJSON(w, map[string]any{"code": 0, "message": "OK", "name": safe, "size": n})
+		go s.announceUpload(safe)
 		return
 	}
+}
+
+// announceUpload pushes a fresh retGcodeFileInfo2 to every client once Moonraker lists the
+// uploaded file, as the stock socket does after an upload. Creality Print's native side asks
+// its device page whether the new file is the newest entry with the uploaded size
+// (check_upload_file_ready) before it goes on to the print command. The page only has the
+// list it last asked for, so without this push it answers "not yet" until its next reconnect
+// and the send dialog sits on "will jump to the device page" with no print started.
+func (s *Server) announceUpload(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.announceWait)
+	defer cancel()
+	var last map[string]any
+	for {
+		if l := s.files(ctx); l != nil {
+			last = l
+			if firstFile(l) == name {
+				break
+			}
+		}
+		select {
+		case <-ctx.Done():
+			if last != nil {
+				s.broadcast(last)
+			}
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	s.broadcast(last)
+}
+
+// firstFile is the name at entry 0 of a files() answer, or "".
+func firstFile(l map[string]any) string {
+	list, _ := l["retGcodeFileInfo2"].([]map[string]any)
+	if len(list) == 0 {
+		return ""
+	}
+	n, _ := list[0]["name"].(string)
+	return n
 }
 
 func (s *Server) handleGcode(w http.ResponseWriter, r *http.Request) {
@@ -272,7 +369,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	c := &client{conn: conn, from: r.RemoteAddr}
 	conn.SetReadLimit(1 << 20)
 	s.log.Printf("devsock: open %s", c.from)
-	state := BuildState(s.b.Snapshot(), s.print)
+	state := s.state()
 	c.last = state
 	c.send(state)
 	s.mu.Lock()
@@ -305,6 +402,14 @@ func (c *client) send(v any) {
 	defer c.wmu.Unlock()
 	c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	c.conn.WriteMessage(websocket.TextMessage, b)
+	c.lastSend = time.Now()
+}
+
+// sinceSend is how long ago the client last got a frame.
+func (c *client) sinceSend() time.Duration {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return time.Since(c.lastSend)
 }
 
 func (s *Server) broadcast(v any) {
@@ -385,7 +490,8 @@ func (s *Server) broadcastCount() {
 	}
 }
 
-// pushLoop sends changed keys to every client once a second.
+// pushLoop sends changed keys to every client once a second, and a small frame to any client
+// that has heard nothing for keepAlive.
 func (s *Server) pushLoop(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
@@ -404,12 +510,17 @@ func (s *Server) pushLoop(ctx context.Context) {
 		if len(cs) == 0 {
 			continue
 		}
-		state := BuildState(s.b.Snapshot(), s.print)
+		state := s.state()
 		for _, c := range cs {
 			diff := Diff(c.last, state)
 			if len(diff) > 0 {
 				c.last = state
 				c.send(diff)
+				continue
+			}
+			if c.sinceSend() >= keepAlive {
+				c.send(map[string]any{"nozzleTemp": state["nozzleTemp"], "bedTemp0": state["bedTemp0"],
+					"printLeftTime": state["printLeftTime"]})
 			}
 		}
 	}
@@ -430,17 +541,32 @@ func Diff(prev, cur map[string]any) map[string]any {
 
 func temp6(f float64) string { return strconv.FormatFloat(f, 'f', 6, 64) }
 
-// DeviceState maps print_stats.state to the device socket "state" number. Observed on the
-// stock socket: 0 standby, 1 printing, 5 after a finished job (network-cloud.md appendix A).
-// Paused was not observed; 2 is master-server's paused code.
+// DeviceState maps print_stats.state to the device socket "state" number, using Creality
+// Print 7.3's own table (deviceMgr bundle, printerStatus): 0 idle, 1 printing, 2 complete,
+// 3 failed, 4 aborted, 5 paused, 6 pausing, 7 stopping, 8 restoring. Creality Print only
+// offers "send and print" for 0, 2, 3 and 4; 1 and 5 show the printer as busy. The earlier
+// mapping (5 after a finished job, from network-cloud.md appendix A) made the app show
+// "Printing Paused" after every completed print and refuse the next send.
 func DeviceState(ps string) int {
 	switch ps {
 	case "printing":
 		return 1
 	case "paused":
-		return 2
-	case "complete", "cancelled", "error":
 		return 5
+	case "complete":
+		return 2
+	case "error":
+		return 3
+	case "cancelled":
+		return 4
+	}
+	return 0
+}
+
+// busy is Creality Print's deviceState: 1 while a job is printing or paused, else 0.
+func busy(ps string) int {
+	if ps == "printing" || ps == "paused" {
+		return 1
 	}
 	return 0
 }
@@ -456,16 +582,125 @@ var fans = []struct {
 	{"fanAuxiliary", "auxiliaryFanPct", 2, "output_pin fan2"},
 }
 
+// JobProgress is the slicer's progress (M73, display_status.progress while printing) when
+// the file sends it, else the share of the file read. Bytes make a poor clock: the first
+// layers of a solid part are slow and the start gcode waits minutes before the first move.
+func JobProgress(sn printer.Snapshot) float64 {
+	m73 := sn.Num("display_status", "progress")
+	bytes := sn.Num("virtual_sdcard", "progress")
+	// Creality Print 7.3's M73 is not to be trusted on its own: the tray of 2026-10-17 said
+	// 45 % at 93 % of the file, 20 minutes from the end (its R value near the end claimed
+	// 147 minutes). The slicer's number is used only while it agrees with the file position
+	// within 20 points; otherwise the file position it is.
+	if m73 > 0 && (bytes <= 0 || math.Abs(m73-bytes) <= 0.2) {
+		return m73
+	}
+	return bytes
+}
+
+// SlicerEstimate is the file's own time estimate in seconds, which Creality's Klipper
+// carries with the running print (virtual_sdcard.cur_print_data.metadata.estimated_time);
+// 0 when it is not there.
+func SlicerEstimate(sn printer.Snapshot) float64 {
+	cur, _ := sn.Get("virtual_sdcard", "cur_print_data").(map[string]any)
+	meta, _ := cur["metadata"].(map[string]any)
+	est, _ := printer.AsFloat(meta["estimated_time"])
+	return est
+}
+
+// TimeLeft is the seconds left in the job: the slicer's estimate scaled by its progress,
+// blended towards the print's measured pace as it gets further along,
+// (1-p)*((1-p)*estimate + elapsed). Without an estimate it is the pace alone once there is
+// a percent to go on; 0 when nothing is known.
+func TimeLeft(progress, elapsed, estimate float64) float64 {
+	progress = math.Max(0, math.Min(1, progress))
+	if estimate > 0 {
+		if progress < 0.01 {
+			return estimate
+		}
+		return (1 - progress) * ((1-progress)*estimate + elapsed)
+	}
+	if progress > 0.01 && elapsed > 60 {
+		return elapsed/progress - elapsed
+	}
+	return 0
+}
+
+// Countdown turns TimeLeft into a clock. The blend is taken when the progress changes (the
+// slicer's M73 comes every layer or so) and counts down with elapsed time in between;
+// recomputed every second it would creep up by (1-p) a second while the progress stood still.
+type Countdown struct {
+	mu                sync.Mutex
+	file              string
+	progress          float64
+	elapsedAt, leftAt float64
+	set               bool
+}
+
+// Left is the seconds left now for this file at this progress and elapsed time.
+func (c *Countdown) Left(file string, progress, elapsed, estimate float64) float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.set || file != c.file || progress != c.progress || elapsed < c.elapsedAt {
+		c.file, c.progress, c.elapsedAt, c.set = file, progress, elapsed, true
+		c.leftAt = TimeLeft(progress, elapsed, estimate)
+	}
+	return math.Max(0, c.leftAt-(elapsed-c.elapsedAt))
+}
+
+// SelfTestStep maps a k2core prep stage to Creality Print 7.3's printerSelfTestStep code
+// (2 Homing, 3 Nozzle Wiping, 5 Leveling, 7 Feed, 15 Print Plate Detection, 20 PA Calibration).
+func SelfTestStep(stage string) int {
+	switch stage {
+	case "cfs_enable", "cfs_map", "load_slot":
+		return 7
+	case "platform_check":
+		return 15
+	case "nozzle_clean":
+		return 3
+	case "bed_mesh":
+		return 5
+	case "pressure_advance":
+		return 20
+	case "":
+		return 0
+	default:
+		return 2
+	}
+}
+
 // BuildState builds the device-socket state object from the Klipper snapshot. Only keys
 // k2core can fill truthfully are included.
 func BuildState(sn printer.Snapshot, pc config.PrintConfig) map[string]any {
+	return buildState(sn, pc, nil)
+}
+
+func buildState(sn printer.Snapshot, pc config.PrintConfig, cd *Countdown) map[string]any {
 	host, _ := os.Hostname()
 	ps := sn.PrintState()
-	progress := sn.Num("virtual_sdcard", "progress")
+	filename := sn.Filename()
+	progress := JobProgress(sn)
 	elapsed := sn.Num("print_stats", "print_duration")
 	left := 0.0
-	if progress > 0.01 && ps == "printing" {
-		left = elapsed/progress - elapsed
+	selfTestStep := 0
+	if prepRunning, _ := sn.Get("k2core_prep", "running").(bool); prepRunning && ps != "printing" && ps != "paused" {
+		// While k2core runs pre-print prep (CFS slot load, homing, etc.) Klipper's print_stats
+		// still holds the previous job's state ("cancelled" or "complete") and filename. Report
+		// the new job as printing with its prep step so Creality Print does not show a stale
+		// "Print Abort" for the previous file.
+		ps = "printing"
+		if fn := sn.Str("k2core_prep", "filename"); fn != "" {
+			filename = fn
+		}
+		progress = 0
+		elapsed = sn.Num("k2core_prep", "elapsed")
+		selfTestStep = SelfTestStep(sn.Str("k2core_prep", "stage"))
+	} else if ps == "printing" || ps == "paused" {
+		if cd != nil {
+			left = cd.Left(filename, progress, elapsed, SlicerEstimate(sn))
+		} else {
+			left = TimeLeft(progress, elapsed, SlicerEstimate(sn))
+		}
 	}
 	pos := sn.Get("toolhead", "position")
 	posStr := ""
@@ -475,14 +710,33 @@ func BuildState(sn printer.Snapshot, pc config.PrintConfig) map[string]any {
 		z, _ := printer.AsFloat(arr[2])
 		posStr = fmt.Sprintf("X:%.2f Y:%.2f Z:%.2f", x, y, z)
 	}
-	layer, total := 0, 10000
+	layer, total := 0, 0
 	if info, ok := sn.Get("print_stats", "info").(map[string]any); ok {
-		if v, ok := printer.AsFloat(info["current_layer"]); ok {
+		if v, ok := printer.AsFloat(info["current_layer"]); ok && v > 0 {
 			layer = int(v)
 		}
 		if v, ok := printer.AsFloat(info["total_layer"]); ok && v > 0 {
 			total = int(v)
 		}
+	}
+	if layer == 0 {
+		if v := int(sn.Num("virtual_sdcard", "layer")); v > 0 {
+			layer = v
+		}
+	}
+	if total == 0 {
+		if v := int(sn.Num("virtual_sdcard", "layer_count")); v > 0 {
+			total = v
+		} else if cur, ok := sn.Get("virtual_sdcard", "cur_print_data").(map[string]any); ok {
+			if meta, ok := cur["metadata"].(map[string]any); ok {
+				if v, ok := printer.AsFloat(meta["layer_count"]); ok && v > 0 {
+					total = int(v)
+				}
+			}
+		}
+	}
+	if selfTestStep > 0 {
+		layer, total = 0, 0
 	}
 	light := 0
 	if sn.Num("output_pin LED", "value") > 0 {
@@ -495,8 +749,9 @@ func BuildState(sn printer.Snapshot, pc config.PrintConfig) map[string]any {
 	chamber := sn.Num("temperature_sensor chamber_temp", "temperature")
 	st := map[string]any{
 		"state":            DeviceState(ps),
-		"deviceState":      0,
-		"printFileName":    sn.Filename(),
+		"deviceState":      busy(ps),
+		"selfTestStep":     selfTestStep,
+		"printFileName":    filename,
 		"printProgress":    int(math.Round(progress * 100)),
 		"printJobTime":     int(elapsed),
 		"printLeftTime":    int(left),
@@ -574,6 +829,27 @@ func (s *Server) handleMessage(ctx context.Context, c *client, data []byte) {
 	}
 }
 
+// materialDB is the K2's own material preset database (read-only, shipped with the firmware).
+const materialDB = "/etc/sysConfig/defData/material/F021_material_database.json"
+
+// materials answers reqMaterials with the presets the stock printer serves: the database's
+// result.list as retMaterials (network-cloud.md section 4, E8). Nil when the file is missing.
+func materials() map[string]any {
+	b, err := os.ReadFile(materialDB)
+	if err != nil {
+		return nil
+	}
+	var db struct {
+		Result struct {
+			List []json.RawMessage `json:"list"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(b, &db) != nil {
+		return nil
+	}
+	return map[string]any{"retMaterials": db.Result.List}
+}
+
 func (s *Server) get(ctx context.Context, key string) map[string]any {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -596,8 +872,14 @@ func (s *Server) get(ctx context.Context, key string) map[string]any {
 		return map[string]any{"boxsInfo": BoxsInfo(sn)}
 	case "reqHistory":
 		return s.history(ctx)
-	case "reqGcodeFile":
+	case "reqGcodeFile", "reqGcodeList":
 		return s.files(ctx)
+	case "reqMaterials":
+		return materials()
+	case "getToken":
+		// An empty token: the app can finish its send flow, and no video token is minted, so
+		// the camera stays off (network-cloud.md section 4.5; design: never mint a token).
+		return map[string]any{"videoToken": ""}
 	}
 	s.log.Printf("devsock: get %s not answered", key)
 	return nil
@@ -652,6 +934,9 @@ func (s *Server) files(ctx context.Context) map[string]any {
 	if err := s.b.Moonraker(ctx, "server.files.list", map[string]any{"root": "gcodes"}, &res); err != nil {
 		return nil
 	}
+	// Newest first: after an upload Creality Print's device page looks for its file at entry 0
+	// (and waits 15 s before giving up on that) before it sends the print command.
+	sort.SliceStable(res, func(i, j int) bool { return res[i].Modified > res[j].Modified })
 	list := []map[string]any{}
 	for _, f := range res {
 		list = append(list, map[string]any{
@@ -715,6 +1000,66 @@ func intValue(raw json.RawMessage) (int, error) {
 	return int(f), nil
 }
 
+// tempControlValue reads a scalar temperature or Creality Print 7.3's bedTempControl object
+// {"num":0,"val":60}.
+func tempControlValue(raw json.RawMessage) (int, error) {
+	if v, err := intValue(raw); err == nil {
+		return v, nil
+	}
+	var o struct {
+		Val json.RawMessage `json:"val"`
+	}
+	if err := json.Unmarshal(raw, &o); err == nil && len(o.Val) > 0 {
+		return intValue(o.Val)
+	}
+	return intValue(raw)
+}
+
+func parseFeedInOrOut(raw json.RawMessage) (int, byte, string, error) {
+	var m struct {
+		BoxID      *int `json:"boxId"`
+		MaterialID *int `json:"materialId"`
+		IsFeed     *int `json:"isFeed"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil || m.BoxID == nil || m.IsFeed == nil {
+		return 0, 0, "", fmt.Errorf("feedInOrOut %s not understood", string(raw))
+	}
+	box := *m.BoxID
+	if box < 0 || box > 4 {
+		return 0, 0, "", fmt.Errorf("feedInOrOut: boxId %d out of range", box)
+	}
+	var slot byte
+	if box > 0 {
+		if m.MaterialID == nil || *m.MaterialID < 0 || *m.MaterialID > 3 {
+			return 0, 0, "", fmt.Errorf("feedInOrOut: materialId must be 0..3")
+		}
+		slot = "ABCD"[*m.MaterialID]
+	}
+	action := "unload"
+	if *m.IsFeed != 0 {
+		action = "load"
+	}
+	return box, slot, action, nil
+}
+
+func parseRefreshBox(raw json.RawMessage) (int, byte, error) {
+	var m struct {
+		BoxID      *int `json:"boxId"`
+		MaterialID *int `json:"materialId"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil || m.BoxID == nil {
+		return 0, 0, fmt.Errorf("refreshBox %s not understood", string(raw))
+	}
+	if *m.BoxID < 1 || *m.BoxID > 4 {
+		return 0, 0, fmt.Errorf("refreshBox: boxId %d out of range", *m.BoxID)
+	}
+	var slot byte
+	if m.MaterialID != nil && *m.MaterialID >= 0 && *m.MaterialID <= 3 {
+		slot = "ABCD"[*m.MaterialID]
+	}
+	return *m.BoxID, slot, nil
+}
+
 func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMessage) error {
 	if refusedSet[key] {
 		return fmt.Errorf("never allowed")
@@ -749,7 +1094,7 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 	case "modelFanPct", "caseFanPct", "auxiliaryFanPct":
 		return fmt.Errorf("the stock socket ignores percent sets; use gcode M106 P<n> S<0..255>")
 	case "nozzleTempControl", "bedTempControl", "boxTempControl":
-		v, err := intValue(raw)
+		v, err := tempControlValue(raw)
 		if err != nil {
 			return err
 		}
@@ -763,6 +1108,15 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 			return fmt.Errorf("%d C is above the %.0f C limit", v, limit)
 		}
 		return s.b.Script(ctx, fmt.Sprintf("%s S%d", cmd, v))
+	case "setFeedratePct":
+		v, err := intValue(raw)
+		if err != nil {
+			return err
+		}
+		if v < 10 || v > 200 {
+			return fmt.Errorf("feedrate %d %% out of 10..200 range", v)
+		}
+		return s.b.Script(ctx, fmt.Sprintf("M220 S%d", v))
 	case "modifyMaterial":
 		box, slot, material, color, err := parseModifyMaterial(raw)
 		if err != nil {
@@ -777,6 +1131,18 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 			s.broadcast(map[string]any{"boxsInfo": BoxsInfo(s.b.Snapshot())})
 		}()
 		return nil
+	case "feedInOrOut":
+		box, slot, action, err := parseFeedInOrOut(raw)
+		if err != nil {
+			return err
+		}
+		return s.b.CFSAction(ctx, box, slot, action)
+	case "refreshBox":
+		box, slot, err := parseRefreshBox(raw)
+		if err != nil {
+			return err
+		}
+		return s.b.CFSAction(ctx, box, slot, "refresh")
 	case "pause":
 		v, err := intValue(raw)
 		if err != nil {
@@ -801,6 +1167,115 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 		return s.b.Confirm("cancel", from, func(ctx context.Context) error {
 			return s.b.Moonraker(ctx, "printer.print.cancel", nil, nil)
 		})
+	case "enableSelfTest":
+		// Creality Print sends this next to opGcodeFile (calibration before the print). There
+		// is no equivalent here, so it is read and ignored rather than logged as refused.
+		return nil
+	case "colorMatch":
+		name, slots, err := parseColorMatch(s.gcodes, raw)
+		if err != nil {
+			return err
+		}
+		s.matchMu.Lock()
+		s.match[name] = colorMatch{slots: slots, at: time.Now()}
+		s.matchMu.Unlock()
+		s.log.Printf("devsock: colorMatch %s %v from %s", name, slots, c.from)
+		return nil
+	case "multiColorPrint":
+		var m struct {
+			Gcode string `json:"gcode"`
+		}
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return fmt.Errorf("multiColorPrint: %v", err)
+		}
+		return s.startPrint(ctx, c, m.Gcode)
+	case "opGcodeFile":
+		var op string
+		if err := json.Unmarshal(raw, &op); err != nil {
+			return fmt.Errorf("opGcodeFile: %v", err)
+		}
+		if !strings.HasPrefix(op, "printprt:") {
+			return fmt.Errorf("opGcodeFile %q: only printprt: is supported", op)
+		}
+		return s.startPrint(ctx, c, strings.TrimPrefix(op, "printprt:"))
 	}
 	return fmt.Errorf("not in the safe set")
+}
+
+// startPrint is the Creality Print "send and print" end: multiColorPrint, or opGcodeFile
+// printprt:, with the path of a file in the gcodes folder. The colorMatch sent for that file
+// just before (if any) becomes the slot map. The start itself is k2core's print start, so every
+// check runs and a blocked start comes back as the error (and a fault on the screen).
+func (s *Server) startPrint(ctx context.Context, c *client, p string) error {
+	if !s.cfg.AllowPrintStart {
+		return fmt.Errorf("print start over the device socket is off (devsock.allow_print_start)")
+	}
+	name, ok := gcodeName(s.gcodes, p)
+	if !ok {
+		return fmt.Errorf("print %q: not a file in %s", p, s.gcodes)
+	}
+	var slots map[string]string
+	s.matchMu.Lock()
+	if m, ok := s.match[name]; ok {
+		delete(s.match, name)
+		if time.Since(m.at) < 10*time.Minute {
+			slots = m.slots
+		}
+	}
+	s.matchMu.Unlock()
+	s.log.Printf("devsock: print %s %v from %s", name, slots, c.from)
+	return s.b.StartPrint(ctx, name, slots, "devsock "+c.from)
+}
+
+// gcodeName turns the path Creality Print sends (the absolute path it saw in
+// retGcodeFileInfo2, with the uploaded name put in) back into a bare name in the gcodes
+// folder. A bare name is accepted too. Anything outside the folder is refused.
+func gcodeName(gcodes, p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", false
+	}
+	if strings.HasPrefix(p, "/") {
+		rel, err := filepath.Rel(gcodes, p)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return "", false
+		}
+		p = rel
+	}
+	return SafeName(p)
+}
+
+// parseColorMatch reads {"path": "<gcode path>", "list": [{"id": "T1A", "boxId": 1,
+// "materialId": 2, ...}]} (network-cloud.md 4.4). id names the file's tool, numbered like a
+// bay: T1A is tool 0, T1B tool 1, T2A tool 4. boxId 1..4 and materialId 0..3 (A..D) are the
+// physical bay. Returns the file name and a k2core slot map such as {"T0": "T1C"}.
+func parseColorMatch(gcodes string, raw json.RawMessage) (string, map[string]string, error) {
+	var m struct {
+		Path string `json:"path"`
+		List []struct {
+			ID         string `json:"id"`
+			BoxID      int    `json:"boxId"`
+			MaterialID int    `json:"materialId"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return "", nil, fmt.Errorf("colorMatch: %v", err)
+	}
+	name, ok := gcodeName(gcodes, m.Path)
+	if !ok {
+		return "", nil, fmt.Errorf("colorMatch: path %q is not a file in %s", m.Path, gcodes)
+	}
+	slots := map[string]string{}
+	for _, e := range m.List {
+		id := strings.ToUpper(strings.TrimSpace(e.ID))
+		if len(id) != 3 || id[0] != 'T' || id[1] < '1' || id[1] > '4' || id[2] < 'A' || id[2] > 'D' {
+			return "", nil, fmt.Errorf("colorMatch: tool id %q not understood", e.ID)
+		}
+		if e.BoxID < 1 || e.BoxID > 4 || e.MaterialID < 0 || e.MaterialID > 3 {
+			return "", nil, fmt.Errorf("colorMatch: bay %d/%d for %s out of range", e.BoxID, e.MaterialID, e.ID)
+		}
+		tool := int(id[1]-'1')*4 + int(id[2]-'A')
+		slots[fmt.Sprintf("T%d", tool)] = fmt.Sprintf("T%d%c", e.BoxID, 'A'+rune(e.MaterialID))
+	}
+	return name, slots, nil
 }

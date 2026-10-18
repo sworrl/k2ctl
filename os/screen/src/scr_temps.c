@@ -127,7 +127,8 @@ void temps_create(lv_obj_t *parent)
     int bw = (r.w - 22 - (per_row - 1) * 8) / per_row, bh = (r.h - 22 - (rows - 1) * 8) / rows;
     for (int k = 0; k < n; k++) {
         char t[48];
-        snprintf(t, sizeof t, "%s\n%d / %d" DEG, PRESETS[k].name, PRESETS[k].nozzle, PRESETS[k].bed);
+        snprintf(t, sizeof t, "%s\n%.0f / %.0f%s", PRESETS[k].name, loc_temp_shown(PRESETS[k].nozzle),
+                 loc_temp_shown(PRESETS[k].bed), loc_temp_suffix());
         lv_obj_t *b = mk_btn(p, NULL, t, BTN_NORMAL);
         lv_obj_set_size(b, bw, bh);
         lv_obj_set_style_text_font(b, F14, 0);
@@ -152,10 +153,14 @@ void temps_update(const printer_t *p)
         // send a pending target 600 ms after the last tap
         if (h->pending >= 0 && now_ms() - h->pend_t > 600) { send(i, h->pending); h->pending = -1; }
         char b[48];
-        if (ok) snprintf(b, sizeof b, "%.1f" DEG, (double)act[i]); else snprintf(b, sizeof b, "--");
+        if (ok) fmt_temp(b, sizeof b, (double)act[i], 1); else snprintf(b, sizeof b, "--");
         lbl_set(h->val, b);
         int shown = h->pending >= 0 ? h->pending : (int)(cur_target[i] + 0.5f);
-        if (shown > 0) snprintf(b, sizeof b, "target %d" DEG " " LV_SYMBOL_EDIT, shown);
+        if (shown > 0) {
+            char tt[24];
+            fmt_temp(tt, sizeof tt, shown, 0);
+            snprintf(b, sizeof b, "target %s " LV_SYMBOL_EDIT, tt);
+        }
         else snprintf(b, sizeof b, "off " LV_SYMBOL_EDIT);
         lbl_set(lv_obj_get_child(h->tgt, 0), b);
         lv_bar_set_value(h->bar, (int)(pw[i] * 1000), LV_ANIM_OFF);

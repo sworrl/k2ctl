@@ -34,7 +34,8 @@
     "step_timeout_s": 1800,
     "endpoint_timeout_s": 10,
     "observe": true,
-    "on_problem": "pause"
+    "on_problem": "pause",
+    "empty_head_pause": true
   },
   "safety": {
     "heaters_off_after_cancel_s": 60,
@@ -77,7 +78,8 @@
     "enabled": true,
     "beep_script": "/usr/bin/beep.sh",
     "on_fault": true,
-    "on_complete": true
+    "on_complete": true,
+    "unclog_tune": "taps"
   },
   "light": {
     "transport": "http",
@@ -91,6 +93,66 @@
     "load_unload_enabled": true,
     "step_timeout_s": 300
   },
+  "unclog": {
+    "idle_off_min": 15,
+    "min_extrude_c": 170,
+    "segment_s": 5,
+    "pull_push_mm": 5,
+    "pull_speed_mm_s": 2,
+    "pull_after_clear_mm": 30,
+    "pull_max_mm": 150,
+    "slip_mm": 60,
+    "unlock_warn_c": 50,
+    "purge_mm": 50,
+    "cold_push_mm": 10,
+    "cold_pull_mm": 50,
+    "cold_pull_speed_mm_s": 5,
+    "cold_pull_move": "force_move",
+    "cool_down_c": 60,
+    "heat_timeout_s": 600,
+    "cool_timeout_s": 1200,
+    "access_x": 130,
+    "access_y": 10,
+    "access_z": 100,
+    "materials": [
+      {
+        "name": "PLA",
+        "hot_c": 210,
+        "pull_c": 90,
+        "slow_mm_s": 2
+      },
+      {
+        "name": "PETG",
+        "hot_c": 240,
+        "pull_c": 110,
+        "slow_mm_s": 2
+      },
+      {
+        "name": "ABS/ASA",
+        "hot_c": 250,
+        "pull_c": 130,
+        "slow_mm_s": 2
+      },
+      {
+        "name": "PC",
+        "hot_c": 270,
+        "pull_c": 150,
+        "slow_mm_s": 1.5
+      },
+      {
+        "name": "Nylon",
+        "hot_c": 250,
+        "pull_c": 140,
+        "slow_mm_s": 1.5
+      },
+      {
+        "name": "TPU",
+        "hot_c": 230,
+        "pull_c": 0,
+        "slow_mm_s": 0.8
+      }
+    ]
+  },
   "devsock": {
     "enabled": true,
     "bind": "0.0.0.0",
@@ -99,12 +161,44 @@
     "lan_only": true,
     "require_confirm": true,
     "confirm_timeout_s": 60,
-    "expose_identity": false,
-    "allow_upload": true
+    "expose_identity": true,
+    "allow_upload": true,
+    "allow_print_start": true
   },
   "log": {
     "file": "/mnt/UDISK/openk2/logs/k2core.log",
     "max_bytes": 2097152,
     "debug": false
+  },
+  "feedwatch": {
+    "enable": true,
+    "window_s": 30,
+    "eval_s": 5,
+    "min_commanded_mm": 3,
+    "start_grace_s": 60,
+    "warn": 0.5,
+    "act": 0.8,
+    "warn_windows": 2,
+    "act_windows": 3,
+    "smoothing": 0.5,
+    "score": "mean",
+    "min_mass": 0.15,
+    "low_weight": 0.5,
+    "action": "on_problem",
+    "warn_sound": true,
+    "filament_diameter_mm": 1.75,
+    "heater_window_s": 300,
+    "heater_min_flow_mm3_s": 3,
+    "camera_valid_s": 120,
+    "external_stale_s": 5,
+    "calibration_windows": 3,
+    "detectors": {
+      "cfs_wheel": {"enable": true, "weight": 0.9},
+      "external": {"enable": true, "weight": 0.9},
+      "heater": {"enable": true, "weight": 0.15},
+      "strain_gauge": {"enable": false, "weight": 0},
+      "camera": {"enable": true, "weight": 0.3},
+      "toolhead": {"enable": true, "weight": 1.0}
+    }
   }
 }

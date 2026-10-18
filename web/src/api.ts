@@ -25,7 +25,17 @@ export interface Status {
   sources: Record<string, boolean>
   sensors: Record<string, Record<string, unknown>>
   device: Record<string, unknown>
+  // what the printer is doing, worked out by k2ctl (internal/stage); missing on older backends
+  stage?: Stage
   updated_at: string
+}
+export type StageGroup = 'offline' | 'klipper' | 'idle' | 'busy' | 'heating' | 'cooling' | 'setup' | 'printing' | 'pausing'
+  | 'paused' | 'resuming' | 'cancelling' | 'cancelled' | 'complete' | 'error' | 'fault'
+export interface Stage {
+  key: string; group: StageGroup; text: string; detail?: string
+  progress: number; step?: number; steps?: number; setup: boolean; source: string; since: string
+  fault?: string; faults: number; hot: boolean; nozzle_c: number; light: boolean; light_off_s?: number
+  prompt?: string; prompt_wait?: boolean
 }
 export interface MotionSample { t: number; at: string; x: number; y: number; z: number; v: number }
 export interface GFile { path: string; size: number; modified: number }
@@ -95,6 +105,23 @@ export const api = {
   setCostSettings: (body: Partial<CostSettings>) =>
     request<CostSettings>('/api/costs/settings', { method: 'POST', body: JSON.stringify(body) }),
   gcode: (script: string) => request<{ ok: boolean }>('/api/gcode', { method: 'POST', body: JSON.stringify({ script }) }),
+  // share my print status (docs/share.md)
+  share: () => request<ShareState>('/api/share'),
+  setShare: (body: Partial<Pick<ShareState, 'enabled' | 'include_camera' | 'include_lapse' | 'include_model' | 'status_interval_s' | 'camera_interval_s'>>) =>
+    request<ShareState>('/api/share', { method: 'POST', body: JSON.stringify(body) }),
+  shareLink: (link: string) => request<ShareState>('/api/share/link', { method: 'POST', body: JSON.stringify({ link }) }),
+  shareUnlink: () => request<ShareState>('/api/share/link', { method: 'DELETE' }),
+  shareTest: () => request<{ ok: boolean; share: ShareState }>('/api/share/test', { method: 'POST', body: '{}' }),
+}
+
+/** GET /api/share: the publisher's settings (never the key) and its state. */
+export type ShareState = {
+  enabled: boolean; relay_host: string; channel_id: string; has_key: boolean; pubkey: string
+  include_camera: boolean; include_lapse: boolean; include_model: boolean
+  status_interval_s: number; camera_interval_s: number
+  running: boolean; transport: string; last_publish: string; last_ack: string; last_error: string
+  seq: number; lost: number; job: number
+  sent: { status: number; camera: number; lapse: number; path: number }
 }
 
 /** Live status over the backend WebSocket, with polling as a fallback. */

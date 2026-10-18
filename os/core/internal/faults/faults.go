@@ -29,6 +29,12 @@ const (
 	CodeNotPaused      = 9006
 	CodePowerLoss      = 9007
 	CodeCFSOpFailed    = 9008
+	CodeFlexInCFS      = 9009
+	// A print k2core did not start began with the CFS on and an empty toolhead; paused.
+	CodeEmptyHead = 9010
+	// Feed watchdog (internal/feedwatch): a warning, and the watchdog acting.
+	CodeFeedWarn    = 9020
+	CodeFeedStopped = 9021
 )
 
 // Entry is one row of the table.

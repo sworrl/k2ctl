@@ -73,3 +73,20 @@ func TestView(t *testing.T) {
 		t.Error(c)
 	}
 }
+
+func TestGenericCode(t *testing.T) {
+	cases := map[string]string{"TPU": "000005", "tpu 95a": "000005", "PLA": "000001", "PLA+": "000001",
+		"Hyper PLA": "000001", "PETG-CF": "000014", "PLA-CF": "000006", "PA-CF": "000016", "Silk PLA": "000002",
+		"PETG": "000003", "unobtainium": ""}
+	for in, want := range cases {
+		if got := GenericCode(in); got != want {
+			t.Errorf("GenericCode(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestGenericName(t *testing.T) {
+	if GenericName("000005") != "TPU" || GenericName("000008") != "PA" || GenericName("006001") != "" {
+		t.Errorf("GenericName: %q %q %q", GenericName("000005"), GenericName("000008"), GenericName("006001"))
+	}
+}

@@ -49,6 +49,8 @@ func (c *Client) pushMotion(m Motion) {
 // RunMotion keeps a Moonraker WebSocket subscription to motion_report open so the
 // toolhead position arrives as Klipper pushes it (up to 4 Hz) instead of by polling,
 // which costs a quarter second per request on the printer. Reconnects until ctx ends.
+// The same socket carries Klipper's gcode responses and k2core's agent events, which feed
+// the stage (stage.go).
 func (c *Client) RunMotion(ctx context.Context) {
 	wsURL := strings.Replace(strings.Replace(c.base, "https://", "wss://", 1), "http://", "ws://", 1) + "/websocket"
 	backoff := time.Second
@@ -93,6 +95,18 @@ func (c *Client) motionSession(ctx context.Context, wsURL string) error {
 		var status map[string]any
 		var eventtime float64
 		switch {
+		case msg.Method == "notify_gcode_response":
+			// Klipper's console output: the start gcode's steps show up here (stage hints)
+			var lines []string
+			if json.Unmarshal(msg.Params, &lines) == nil {
+				for _, l := range lines {
+					c.onGcodeResponse(l)
+				}
+			}
+			continue
+		case msg.Method == "notify_agent_event":
+			c.onAgentEvent(msg.Params)
+			continue
 		case msg.Method == "notify_status_update":
 			var p []json.RawMessage
 			if json.Unmarshal(msg.Params, &p) != nil || len(p) < 2 {

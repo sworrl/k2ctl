@@ -18,9 +18,10 @@ func BoxsInfo(sn printer.Snapshot) map[string]any {
 	if v.Rack != nil {
 		code := v.Rack.MaterialCode
 		loaded := code != "" && code != "-1" && code != "None"
+		// Klipper publishes no type for the rack; a generic code names its own type
 		boxes = append(boxes, map[string]any{
 			"id": 0, "type": 1,
-			"materials": []map[string]any{material(0, v.Rack.Vendor, "", code, v.Rack.Color, loaded)},
+			"materials": []map[string]any{material(0, v.Rack.Vendor, cfs.GenericName(code), code, v.Rack.Color, loaded)},
 		})
 	}
 	for _, u := range v.Units {
@@ -30,7 +31,11 @@ func BoxsInfo(sn printer.Snapshot) map[string]any {
 		}
 		mats := []map[string]any{}
 		for i, sl := range u.Slots {
-			mats = append(mats, material(i, sl.Vendor, sl.MaterialType, sl.MaterialCode, sl.Color, sl.Loaded))
+			typ := sl.MaterialType
+			if typ == "" {
+				typ = cfs.GenericName(sl.MaterialCode)
+			}
+			mats = append(mats, material(i, sl.Vendor, typ, sl.MaterialCode, sl.Color, sl.Loaded))
 		}
 		state := 0
 		if u.Connected {

@@ -208,6 +208,7 @@ lv_obj_t *mk_btn(lv_obj_t *parent, const char *icon, const char *txt, int kind)
     lv_obj_add_style(b, &st_btn_pr, LV_STATE_CHECKED);
     btn_set_kind(b, kind);
     lv_obj_add_style(b, &st_btn_dis, LV_STATE_DISABLED);
+    lv_obj_add_style(b, &st_btn_dis, LV_STATE_USER_1);   // btn_gate: greyed but still tappable
     fx_button(b);
     lv_obj_t *l = lv_label_create(b);
     lv_obj_center(l);
@@ -298,6 +299,47 @@ void vis(lv_obj_t *o, bool on)
     bool hidden = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN);
     if (on && hidden) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
     else if (!on && !hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ---- gated buttons ----
+// A greyed button that LVGL disables ignores taps without a word, and the owner cannot tell
+// a dead button from a broken one. A gated button looks the same (LV_STATE_USER_1 carries
+// the disabled style) but still gets its click, so the handler can say why nothing was sent.
+#define GATE_MAX 64
+static struct { lv_obj_t *o; char why[112]; } gates[GATE_MAX];
+
+static void gate_gone(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    for (int i = 0; i < GATE_MAX; i++) if (gates[i].o == o) gates[i].o = NULL;
+}
+
+void btn_gate(lv_obj_t *b, const char *why)
+{
+    int k = -1, free_i = -1;
+    for (int i = 0; i < GATE_MAX; i++) {
+        if (gates[i].o == b) k = i;
+        else if (!gates[i].o && free_i < 0) free_i = i;
+    }
+    if (k < 0) {
+        if (free_i < 0) { set_enabled(b, !why || !why[0]); return; }
+        k = free_i;
+        gates[k].o = b;
+        gates[k].why[0] = 0;
+        lv_obj_add_event_cb(b, gate_gone, LV_EVENT_DELETE, NULL);
+    }
+    bool on = !why || !why[0];
+    copy_str(gates[k].why, sizeof gates[k].why, on ? "" : why);
+    if (on) lv_obj_remove_state(b, LV_STATE_USER_1);
+    else lv_obj_add_state(b, LV_STATE_USER_1);
+    lv_obj_remove_state(b, LV_STATE_DISABLED);
+}
+
+const char *btn_gated(lv_obj_t *b)
+{
+    for (int i = 0; i < GATE_MAX; i++)
+        if (gates[i].o == b) return gates[i].why[0] ? gates[i].why : NULL;
+    return lv_obj_has_state(b, LV_STATE_DISABLED) ? "not available now" : NULL;
 }
 
 void set_enabled(lv_obj_t *o, bool on)

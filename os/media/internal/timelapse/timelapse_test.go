@@ -1,7 +1,11 @@
 package timelapse
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -187,6 +191,184 @@ func TestNoCamera(t *testing.T) {
 	res, err := m.Finish(context.Background())
 	if err == nil || res.Error == "" {
 		t.Fatal("finish with no frames must report it")
+	}
+}
+
+// writeFakeJob synthesises a work file and index like the recorder writes them.
+func writeFakeJob(t *testing.T, workDir, name string, frames [][]byte) {
+	t.Helper()
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var raw, idx []byte
+	for _, f := range frames {
+		var rec [idxRecord]byte
+		binary.LittleEndian.PutUint64(rec[0:8], uint64(len(raw)))
+		binary.LittleEndian.PutUint32(rec[8:12], uint32(len(f)))
+		raw = append(raw, f...)
+		idx = append(idx, rec[:]...)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, name+".h264"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, name+".idx"), idx, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStoredFrames(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, ".k2cam")
+	frames := [][]byte{
+		[]byte("frame-zero-bytes"),
+		[]byte("frame-1"),
+		bytes.Repeat([]byte{0xab}, 5000),
+	}
+	writeFakeJob(t, work, "benchy_1", frames)
+	m, err := New(Config{Dir: dir, MinFreeMB: 1, Width: 640, Height: 360}, hub.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := m.Current()
+	if cur.Active || cur.Name != "benchy_1" || cur.Frames != 3 {
+		t.Fatalf("current %+v", cur)
+	}
+	// fake frames have no SPS: the configured size is reported
+	if cur.Width != 640 || cur.Height != 360 {
+		t.Fatalf("dims %dx%d", cur.Width, cur.Height)
+	}
+	for i, want := range frames {
+		f, err := m.ReadFrame("benchy_1", i)
+		if err != nil {
+			t.Fatalf("frame %d: %v", i, err)
+		}
+		if f.Index != i || f.Count != 3 || f.Name != "benchy_1" || !bytes.Equal(f.Data, want) {
+			t.Fatalf("frame %d: index %d count %d, %d bytes", i, f.Index, f.Count, len(f.Data))
+		}
+	}
+	if f, err := m.ReadFrame("benchy_1", -1); err != nil || f.Index != 2 {
+		t.Fatalf("latest: %v %+v", err, f)
+	}
+	if _, err := m.ReadFrame("benchy_1", 3); !errors.Is(err, ErrNoSuchFrame) {
+		t.Fatalf("past the end: %v", err)
+	}
+	if _, err := m.ReadFrame("nope", 0); !errors.Is(err, ErrNoSuchFrame) {
+		t.Fatalf("unknown job: %v", err)
+	}
+	if _, err := m.ReadFrame("../benchy_1", 0); !errors.Is(err, ErrNoSuchFrame) {
+		t.Fatalf("path escape: %v", err)
+	}
+	// a half-written index record (recorder mid-append or crash) is not a frame
+	idx, _ := os.OpenFile(filepath.Join(work, "benchy_1.idx"), os.O_APPEND|os.O_WRONLY, 0)
+	idx.Write([]byte{1, 2, 3, 4, 5})
+	idx.Close()
+	if cur := m.Current(); cur.Frames != 3 {
+		t.Fatalf("partial record counted: %+v", cur)
+	}
+	if _, err := m.ReadFrame("benchy_1", 3); !errors.Is(err, ErrNoSuchFrame) {
+		t.Fatalf("partial record readable: %v", err)
+	}
+	p := m.Progress()
+	if p.Active || p.Name != "benchy_1" || p.Frames != 3 || !p.Started.IsZero() || p.LastFrame.IsZero() {
+		t.Fatalf("progress %+v", p)
+	}
+	// newest index wins when several sets of work files are left behind
+	time.Sleep(20 * time.Millisecond)
+	writeFakeJob(t, work, "later_2", frames[:1])
+	now := time.Now()
+	os.Chtimes(filepath.Join(work, "later_2.idx"), now, now)
+	if cur := m.Current(); cur.Name != "later_2" || cur.Frames != 1 {
+		t.Fatalf("newest: %+v", cur)
+	}
+	// nothing on disk at all
+	m2, _ := New(Config{Dir: t.TempDir(), MinFreeMB: 1}, hub.New())
+	if p := m2.Progress(); p.Active || p.Name != "" || p.Frames != 0 || p.Width != 1280 || p.Height != 720 {
+		t.Fatalf("empty progress %+v", p)
+	}
+}
+
+func TestStoredFrameDimsFromSPS(t *testing.T) {
+	dir := t.TempDir()
+	var key []byte
+	for _, au := range testutil.SampleAUs(t) {
+		if h264x.HasIDR(au) {
+			key = h264x.JoinAnnexB(au)
+			break
+		}
+	}
+	writeFakeJob(t, filepath.Join(dir, ".k2cam"), "real", [][]byte{key})
+	m, err := New(Config{Dir: dir, MinFreeMB: 1, Width: 1, Height: 1}, hub.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur := m.Current(); cur.Width != 1280 || cur.Height != 720 {
+		t.Fatalf("SPS size not used: %+v", cur)
+	}
+}
+
+func TestReadFrameWhileRecording(t *testing.T) {
+	dir := t.TempDir()
+	m := newMgr(t, dir, feed(t))
+	ctx := context.Background()
+	if err := m.Start(ctx, "live"); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		var seen int
+		for {
+			select {
+			case <-stop:
+				if seen == 0 {
+					done <- errors.New("reader never saw a frame")
+				}
+				return
+			default:
+			}
+			f, err := m.ReadFrame("live", -1)
+			if errors.Is(err, ErrNoSuchFrame) {
+				continue
+			}
+			if err != nil {
+				done <- err
+				return
+			}
+			au := h264x.SplitAnnexB(f.Data)
+			if sps, pps := h264x.ParamSets(au); sps == nil || pps == nil || !h264x.HasIDR(au) {
+				done <- fmt.Errorf("frame %d of %d is not a whole keyframe", f.Index, f.Count)
+				return
+			}
+			if f.Index != f.Count-1 {
+				done <- fmt.Errorf("latest gave %d of %d", f.Index, f.Count)
+				return
+			}
+			seen++
+		}
+	}()
+	for i := 0; i < 5; i++ {
+		if err := m.Frame(ctx, "layer"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stop)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	p := m.Progress()
+	if !p.Active || p.Name != "live" || p.Frames != 5 || p.Started.IsZero() || p.LastFrame.IsZero() || p.Width != 1280 || p.Height != 720 {
+		t.Fatalf("progress %+v", p)
+	}
+	if cur := m.Current(); !cur.Active || cur.Frames != 5 {
+		t.Fatalf("current %+v", cur)
+	}
+	if _, err := m.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// work files are gone after the render: nothing to serve
+	if p := m.Progress(); p.Active || p.Frames != 0 {
+		t.Fatalf("after finish %+v", p)
 	}
 }
 

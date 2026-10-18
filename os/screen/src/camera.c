@@ -163,7 +163,7 @@ uint8_t *jpeg_decode(const uint8_t *data, size_t len, int *w, int *h)
 }
 
 // Scales B,G,R pixels to fit w x h (letterboxed, nearest) into dst (XRGB8888).
-static void fit_bgr(const uint8_t *rgb, int sw, int sh, uint32_t *dst, int w, int h, uint32_t bg)
+void fit_bgr(const uint8_t *rgb, int sw, int sh, uint32_t *dst, int w, int h, uint32_t bg)
 {
     float k = fminf((float)w / sw, (float)h / sh);
     int dw = (int)(sw * k), dh = (int)(sh * k), ox = (w - dw) / 2, oy = (h - dh) / 2;

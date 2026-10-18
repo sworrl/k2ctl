@@ -151,7 +151,7 @@ static void stripe_step(float dt)
 
 // ---- ring ----
 typedef struct {
-    lv_obj_t *track, *glow, *ind, *orb1, *orb2, *head, *lbl;
+    lv_obj_t *track, *glow, *ind, *orb1, *orb2, *head, *lbl, *note;
     int size, r;
     float shown, target;
     roll_t roll;
@@ -267,6 +267,9 @@ lv_obj_t *fx_ring_create(lv_obj_t *parent, int size)
     r->lbl = mk_label(box, size >= 90 ? F20 : F16, C_TEXT, "");
     lv_obj_center(r->lbl);
     roll_bind(&r->roll, r->lbl, "%.1f%%");
+    r->note = mk_label(box, F12, C_MUTED, "");
+    lv_obj_align(r->note, LV_ALIGN_CENTER, 0, size >= 90 ? 17 : 14);
+    lv_obj_add_flag(r->note, LV_OBJ_FLAG_HIDDEN);
     lv_obj_set_user_data(box, r);
     lv_obj_add_event_cb(box, ring_free, LV_EVENT_DELETE, r);
     if (nrings < 4) rings[nrings++] = r;
@@ -275,6 +278,114 @@ lv_obj_t *fx_ring_create(lv_obj_t *parent, int size)
     vis(r->orb2, level >= FX_FULL);
     return box;
 }
+
+void fx_ring_note(lv_obj_t *box, const char *text)
+{
+    ring_t *r = lv_obj_get_user_data(box);
+    if (!r) return;
+    if (!text) text = "";
+    if (strcmp(lv_label_get_text(r->note), text)) lv_label_set_text(r->note, text);
+    vis(r->note, text[0] != 0);
+    // the percent sits a little higher once there is a line under it
+    lv_obj_align(r->lbl, LV_ALIGN_CENTER, 0, text[0] ? -6 : 0);
+}
+
+// ---- coins ----
+// A "$" starts on the note, rises about a third of the ring, sways a little and turns over
+// once (its width shrinks and grows back) while it fades. One animation per coin drives
+// position, width and opacity from a 0..1024 parameter; each frame only redraws the glyph's
+// own few pixels. The ring box clips it, so it never leaves the ring.
+typedef struct { lv_obj_t *o; int x0, y0, rise, sway, phase; bool done; } coin_t;
+
+static void coin_step(void *var, int32_t v)
+{
+    coin_t *c = var;
+    float t = (float)v / 1024.0f;
+    float ease = 1 - (1 - t) * (1 - t);                           // quick off the note, then drifting
+    int y = c->y0 - (int)(ease * (float)c->rise);
+    int x = c->x0 + (int)((float)c->sway * sinf(t * 2.0f * (float)M_PI + (float)c->phase));
+    lv_obj_set_pos(c->o, x, y);
+    int opa = t < 0.15f ? (int)(200 * t / 0.15f) : (int)(200 * (1 - (t - 0.15f) / 0.85f));
+    lv_obj_set_style_opa(c->o, (lv_opa_t)(opa < 0 ? 0 : opa), 0);
+    int sx = 256 - (int)(200 * fabsf(sinf(t * (float)M_PI)));   // one flip: thin at the middle
+    lv_obj_set_style_transform_scale_x(c->o, sx < 40 ? 40 : sx, 0);
+    demanded = true;
+}
+
+static void coin_done(lv_anim_t *a)
+{
+    coin_t *c = a->var;
+    c->done = true;
+    lv_obj_delete(c->o);                // coin_gone frees c
+}
+
+// The ring (and the coin with it) can go mid-flight, e.g. ui_rebuild on a rotation change:
+// the animation must go with it, or its next frame writes to a deleted object.
+static void coin_gone(lv_event_t *e)
+{
+    coin_t *c = lv_event_get_user_data(e);
+    if (!c->done) lv_anim_delete(c, coin_step);
+    free(c);
+}
+
+static void note_nudge_cb(void *var, int32_t v) { lv_obj_set_style_translate_y(var, v, 0); }
+
+void fx_money(lv_obj_t *box, const lv_image_dsc_t *img, const char *glyph, int n, bool big)
+{
+    ring_t *r = lv_obj_get_user_data(box);
+    if (!r || level == FX_BASIC || shed >= 1 || hal_blanked()) return;
+    if (lv_obj_has_flag(r->note, LV_OBJ_FLAG_HIDDEN)) return;
+    if (n > 4) n = 4;
+    lv_obj_update_layout(box);
+    int nx = lv_obj_get_x(r->note), ny = lv_obj_get_y(r->note), nw = lv_obj_get_width(r->note);
+    for (int i = 0; i < n; i++) {
+        coin_t *c = calloc(1, sizeof *c);
+        if (!c) return;
+        int w = 8, h = 14;
+        if (img) {
+            c->o = lv_image_create(box);
+            lv_image_set_src(c->o, img);
+            w = (int)img->header.w;
+            h = (int)img->header.h;
+        } else {
+            c->o = mk_label(box, big ? F14 : F12, C_WARN, glyph ? glyph : "$");
+        }
+        lv_obj_add_flag(c->o, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+        lv_obj_remove_flag(c->o, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_transform_pivot_x(c->o, w / 2, 0);
+        lv_obj_set_style_transform_pivot_y(c->o, h / 2, 0);
+        c->x0 = nx + nw / 2 - w / 2 + (rand() % 9) - 4;
+        c->y0 = ny - (img ? h / 2 : 2);
+        c->rise = r->size / 3 + rand() % 8;
+        c->sway = 2 + rand() % 3;
+        c->phase = rand() % 6;
+        lv_obj_set_style_opa(c->o, 0, 0);
+        lv_obj_add_event_cb(c->o, coin_gone, LV_EVENT_DELETE, c);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, c);
+        lv_anim_set_exec_cb(&a, coin_step);
+        lv_anim_set_values(&a, 0, 1024);
+        lv_anim_set_duration(&a, big ? 1500 : 1300);
+        lv_anim_set_delay(&a, (uint32_t)i * (big ? 110 : 220));
+        lv_anim_set_completed_cb(&a, coin_done);
+        lv_anim_start(&a);
+    }
+    if (big) {
+        // the note flinches: down two pixels and back, as the next whole unit leaves
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, r->note);
+        lv_anim_set_exec_cb(&a, note_nudge_cb);
+        lv_anim_set_values(&a, 0, 2);
+        lv_anim_set_duration(&a, 120);
+        lv_anim_set_playback_duration(&a, 220);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+}
+
+void fx_coins(lv_obj_t *box, int n, bool big) { fx_money(box, NULL, "$", n, big); }
 
 static void ring_apply(ring_t *r, float pct)
 {
@@ -342,6 +453,9 @@ static void roll_show(roll_t *r, double v)
 {
     char b[48];
     snprintf(b, sizeof b, r->fmt, v);
+    // the locale's decimal mark ("47,4%" where that is how it is written)
+    int ns = loc_number_style();
+    if (ns == NUM_COMMA || ns == NUM_SPACE) { char *dot = strchr(b, '.'); if (dot) *dot = ','; }
     if (strcmp(lv_label_get_text(r->lbl), b)) lv_label_set_text(r->lbl, b);
     r->shown = v;
 }

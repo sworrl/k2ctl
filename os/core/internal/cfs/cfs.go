@@ -84,6 +84,55 @@ func MaterialCode(s string) (string, bool) {
 	return s, reCode.MatchString(s)
 }
 
+// Creality's "Generic <type>" entries in material_database.json, as box codes ("0" + the
+// database id). The external spool holder only takes a code (FILAMENT_RACK_MODIFY
+// MATERIAL_TYPE=), so a spool without a Creality id is set as the generic of its type: that
+// gives the printer the right loading temperature and type checks without pretending it is
+// a Creality spool. Read from the K2's database on 2026-10-17.
+var genericCodes = map[string]string{
+	"PLA": "000001", "PLA-SILK": "000002", "SILK": "000002", "PETG": "000003", "ABS": "000004",
+	"TPU": "000005", "PLA-CF": "000006", "ASA": "000007", "PA": "000008", "NYLON": "000008",
+	"BVOH": "000010", "PVA": "000011", "PET-CF": "000013", "PETG-CF": "000014",
+	"PAHT-CF": "000016", "PA-CF": "000016", "PP": "000019", "PET": "000020", "PETG-GF": "000027",
+	"PLA-HT-GF": "000040", "ABS-GF": "000041", "ABS-CF": "000042", "PET-GF15": "000043",
+	"PET-GF": "000043", "PC-CF": "000044", "PC": "000044", "ABS-FR": "000045",
+}
+
+// GenericName is the type name behind a generic box code ("000005" -> "TPU"), "" for others.
+func GenericName(code string) string {
+	best := ""
+	for k, c := range genericCodes {
+		if c == code && (best == "" || len(k) < len(best)) {
+			best = k // the shortest alias is the plain type name (PA before NYLON)
+		}
+	}
+	return best
+}
+
+// GenericCode is the box code of Creality's generic entry for a material type name
+// ("TPU" -> 000005; "TPU 95A", "PLA+" and "PETG-CF" resolve by their family), or "" when
+// the type is not in the database.
+func GenericCode(typeName string) string {
+	t := strings.ToUpper(strings.TrimSpace(typeName))
+	t = strings.ReplaceAll(strings.ReplaceAll(t, "_", "-"), " ", "-")
+	if c, ok := genericCodes[t]; ok {
+		return c
+	}
+	// longest key that the name starts with or contains as a word: "PETG-CF-BLACK" -> PETG-CF,
+	// "HYPER-PLA" -> PLA, "TPU-95A" -> TPU
+	best, bestLen := "", 0
+	for k, c := range genericCodes {
+		if len(k) <= bestLen {
+			continue
+		}
+		if strings.HasPrefix(t, k) || strings.Contains(t, "-"+k) || strings.HasSuffix(t, k) {
+			// a plain "PLA" must not claim "PLA-CF" names: those matched their own key above
+			best, bestLen = c, len(k)
+		}
+	}
+	return best
+}
+
 // BoxColor turns "#1b04ae" or "1b04ae" into the box form "01b04ae".
 func BoxColor(s string) (string, bool) {
 	m := reHex.FindStringSubmatch(strings.TrimSpace(s))

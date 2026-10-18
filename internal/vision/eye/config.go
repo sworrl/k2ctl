@@ -18,18 +18,22 @@ import (
 
 // Config is ~/.config/k2eye/config.json.
 type Config struct {
-	Printer  string                `json:"printer"`            // printer IP or host
-	K2ctl    string                `json:"k2ctl"`              // k2ctl base URL, default http://<printer>:8085
-	Listen   string                `json:"listen"`             // default 127.0.0.1:8090 (this machine only)
-	TLSCert  string                `json:"tls_cert,omitempty"` // serve HTTPS when both are set
-	TLSKey   string                `json:"tls_key,omitempty"`
-	FFmpeg   string                `json:"ffmpeg,omitempty"` // "" = look on PATH; "off" = printer captures only
-	Width    int                   `json:"frame_width"`      // stills are scaled to this width, default 1280
-	Default  []string              `json:"default_providers"`
-	Policy   string                `json:"policy"` // any | all, for several providers at once
-	Provider map[string]llm.Config `json:"providers"`
-	Watch    WatchConfig           `json:"watch"`
-	Limits   Limits                `json:"limits"`
+	Printer string `json:"printer"`            // printer IP or host
+	K2ctl   string `json:"k2ctl"`              // k2ctl base URL, default http://<printer>:8085
+	Listen  string `json:"listen"`             // default 127.0.0.1:8090 (this machine only)
+	TLSCert string `json:"tls_cert,omitempty"` // serve HTTPS when both are set
+	TLSKey  string `json:"tls_key,omitempty"`
+	FFmpeg  string `json:"ffmpeg,omitempty"` // "" = look on PATH; "off" = printer captures only
+	// SnapshotURL is the camera service's plain JPEG snapshot, tried first (3 s timeout).
+	// "" = http://<printer>:8000/snapshot.jpg, "off" = skip it.
+	SnapshotURL string                `json:"snapshot_url,omitempty"`
+	Width       int                   `json:"frame_width"` // stills are scaled to this width, default 1280
+	Default     []string              `json:"default_providers"`
+	Policy      string                `json:"policy"` // any | all, for several providers at once
+	Provider    map[string]llm.Config `json:"providers"`
+	Watch       WatchConfig           `json:"watch"`
+	Feed        FeedConfig            `json:"feed"`
+	Limits      Limits                `json:"limits"`
 
 	dir string
 }
@@ -47,6 +51,21 @@ type WatchConfig struct {
 	Notify        bool     `json:"notify"`               // desktop notification on warn/fail
 	KeepFrames    int      `json:"keep_frames"`          // warn/fail frames kept on disk, default 200
 	NotifyCmd     string   `json:"notify_cmd,omitempty"` // custom notifier, gets the message as $1
+}
+
+// FeedConfig drives the extrusion check that posts camera verdicts to k2core's feed
+// watchdog (detector D5). It only ever posts evidence; it never pauses anything.
+type FeedConfig struct {
+	Enabled     bool     `json:"enabled"`               // default false
+	IntervalS   int      `json:"interval_s"`            // between checks while printing, default 90
+	PairGapS    int      `json:"pair_gap_s"`            // seconds between the two frames compared, default 5
+	Providers   []string `json:"providers"`             // default: watch.providers
+	K2core      string   `json:"k2core"`                // Moonraker base URL, default http://<printer>:7125
+	Method      string   `json:"method"`                // default k2core_feed_evidence
+	Agent       string   `json:"agent"`                 // default k2core
+	APIKeyEnv   string   `json:"api_key_env,omitempty"` // env var with a Moonraker API key, if it wants one
+	FullLayer   int      `json:"full_confidence_layer"` // confidence is capped low until this layer, default 10
+	PostUnknown bool     `json:"post_unknown"`          // also post "unknown" verdicts (confidence 0), default true
 }
 
 // Limits protects paid model calls from a runaway client.
@@ -80,6 +99,8 @@ func Defaults() Config {
 		},
 		Watch: WatchConfig{IntervalS: 180, Policy: "all", FirstLayer: true, FailStreak: 2,
 			MinConfidence: 0.7, Notify: true, KeepFrames: 200},
+		Feed: FeedConfig{IntervalS: 90, PairGapS: 5, Method: "k2core_feed_evidence", Agent: "k2core",
+			FullLayer: 10, PostUnknown: true},
 		Limits: Limits{AnalyzePerHour: 60},
 	}
 }
@@ -128,6 +149,28 @@ func Load(dir string) (*Config, error) {
 	}
 	if w.KeepFrames <= 0 {
 		w.KeepFrames = 200
+	}
+	f := &c.Feed
+	if f.IntervalS < 30 {
+		f.IntervalS = 90
+	}
+	if f.PairGapS < 0 || f.PairGapS > 30 {
+		f.PairGapS = 5
+	}
+	if len(f.Providers) == 0 {
+		f.Providers = w.Providers
+	}
+	if f.K2core == "" {
+		f.K2core = "http://" + c.Printer + ":7125"
+	}
+	if f.Method == "" {
+		f.Method = "k2core_feed_evidence"
+	}
+	if f.Agent == "" {
+		f.Agent = "k2core"
+	}
+	if f.FullLayer < 1 {
+		f.FullLayer = 10
 	}
 	if c.Limits.AnalyzePerHour <= 0 {
 		c.Limits.AnalyzePerHour = 60

@@ -27,7 +27,17 @@ static void touch_open(void)
     else if (ioctl(tfd, EVIOCGABS(ABS_X), &ai) == 0 && ai.maximum > ai.minimum) { ax_min = ai.minimum; ax_max = ai.maximum; }
     if (ioctl(tfd, EVIOCGABS(ABS_MT_POSITION_Y), &ai) == 0 && ai.maximum > ai.minimum) { ay_min = ai.minimum; ay_max = ai.maximum; }
     else if (ioctl(tfd, EVIOCGABS(ABS_Y), &ai) == 0 && ai.maximum > ai.minimum) { ay_min = ai.minimum; ay_max = ai.maximum; }
-    fprintf(stderr, "k2screen: touch x %d..%d y %d..%d\n", ax_min, ax_max, ay_min, ay_max);
+    // The K2's gt9xxnew_ts driver reports no range at all (0..0 on both axes) and sends panel
+    // pixels; a range of zero would divide every touch to nothing, so raw values are used as
+    // they are. 2026-10-17: this was why taps did nothing on the printer.
+    fprintf(stderr, "k2screen: touch x %d..%d y %d..%d%s\n", ax_min, ax_max, ay_min, ay_max,
+            ax_max > ax_min && ay_max > ay_min ? "" : " (no range: raw values are panel pixels)");
+}
+
+static int scale_axis(int raw, int lo, int hi, int span)
+{
+    if (hi <= lo) return raw;                                // no range: already pixels
+    return (int)((long)(raw - lo) * (span - 1) / (hi - lo));
 }
 
 static int fbfd = -1;
@@ -109,10 +119,16 @@ const char *backend_vsync_mode(void)
     return vsync ? "pan + FBIO_WAITFORVSYNC" : "pan only";
 }
 
+// A whole tap can arrive between two reads when the main loop was busy (a long frame): the
+// events say down then up, and only the last state used to count, so the tap was lost. Such
+// a tap is now reported as a press at its position on this read and the release on the next.
 bool backend_touch(int *x, int *y)
 {
+    static bool last_ret;
     struct input_event ev[32];
     ssize_t n;
+    bool saw_down = false;
+    int down_x = raw_x, down_y = raw_y;
     while (tfd >= 0 && (n = read(tfd, ev, sizeof ev)) > 0) {
         for (size_t i = 0; i < (size_t)n / sizeof ev[0]; i++) {
             const struct input_event *e = &ev[i];
@@ -122,10 +138,18 @@ bool backend_touch(int *x, int *y)
                 else if (e->code == ABS_MT_TRACKING_ID) raw_down = e->value >= 0;
             } else if (e->type == EV_KEY && e->code == BTN_TOUCH) {
                 raw_down = e->value != 0;
+            } else if (e->type == EV_SYN && e->code == SYN_REPORT && raw_down && !saw_down) {
+                saw_down = true;
+                down_x = raw_x;
+                down_y = raw_y;
             }
         }
     }
-    *x = (int)((long)(raw_x - ax_min) * (g_panel.w - 1) / (ax_max - ax_min));
-    *y = (int)((long)(raw_y - ay_min) * (g_panel.h - 1) / (ay_max - ay_min));
-    return raw_down;
+    bool down = raw_down;
+    int rx = raw_x, ry = raw_y;
+    if (!down && saw_down && !last_ret) { down = true; rx = down_x; ry = down_y; }
+    last_ret = down;
+    *x = scale_axis(rx, ax_min, ax_max, g_panel.w);
+    *y = scale_axis(ry, ay_min, ay_max, g_panel.h);
+    return down;
 }

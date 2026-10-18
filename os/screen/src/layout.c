@@ -31,6 +31,13 @@ static const slot_t LAND[] = {
     { "move.pad",       {   8,   6, 388, 360 } },
     { "move.side",      { 404,   6, 388, 360 } },
 
+    { "nozzle.temp",    {   8,   6, 260, 172 } },
+    { "nozzle.mats",    {   8, 184, 260, 182 } },
+    { "nozzle.ext",     { 276,   6, 268, 360 } },
+    { "nozzle.pos",     { 552,   6, 240, 144 } },
+    { "nozzle.rout",    { 552, 156, 240, 210 } },
+    { "nozzle.panel",   { 276,   6, 516, 360 } },
+
     { "cfs.grid",       {   8,   6, 784, 360 } },
     { "fans.list",      {   8,   6, 784, 360 } },
     { "settings.list",  {   8,   6, 784, 360 } },
@@ -61,6 +68,13 @@ static const slot_t PORT[] = {
 
     { "move.pad",       {   8,   6, 464, 380 } },
     { "move.side",      {   8, 392, 464, 282 } },
+
+    { "nozzle.temp",    {   8,   6, 464, 172 } },
+    { "nozzle.mats",    {   8, 184, 464, 120 } },
+    { "nozzle.ext",     {   8, 310, 228, 364 } },
+    { "nozzle.pos",     { 244, 310, 228, 144 } },
+    { "nozzle.rout",    { 244, 460, 228, 214 } },
+    { "nozzle.panel",   {   8, 310, 464, 364 } },
 
     { "cfs.grid",       {   8,   6, 464, 668 } },
     { "fans.list",      {   8,   6, 464, 668 } },

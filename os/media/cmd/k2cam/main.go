@@ -242,6 +242,7 @@ func run(cfg Config) error {
 	if cfg.TimelapseDir != "" && cfg.TimelapseDir != "off" {
 		tl, err = timelapse.New(timelapse.Config{
 			Dir: cfg.TimelapseDir, FPS: cfg.TimelapseFPS, KeepRaw: cfg.TimelapseKeepRaw, MinFreeMB: cfg.TimelapseMinFreeMB,
+			Width: cfg.Width, Height: cfg.Height,
 		}, h)
 		if err != nil {
 			log.Printf("timelapse disabled: %v", err)

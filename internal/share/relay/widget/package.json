@@ -1,0 +1,6 @@
+{
+  "name": "k2share-widget",
+  "private": true,
+  "type": "module",
+  "description": "Marks the widget sources as ES modules so `node decode_test.mjs` and `node ed25519_test.mjs` can import them; nothing is installed from here."
+}

@@ -28,10 +28,11 @@ static const scr_def_t SCREENS[SCR_COUNT] = {
     [SCR_COSTS]    = { "Costs",    LV_SYMBOL_FILE,      costs_create,    costs_update,    costs_show },
     [SCR_K2CTL]    = { "k2ctl",    LV_SYMBOL_WIFI,      k2ctl_create,    k2ctl_update,    k2ctl_show },
     [SCR_SETTINGS] = { "Settings", LV_SYMBOL_SETTINGS,  settings_create, settings_update, NULL },
+    [SCR_NOZZLE]   = { "Nozzle",   LV_SYMBOL_DOWNLOAD,  nozzle_create,   nozzle_update,   nozzle_show },
 };
 
 static lv_obj_t *root, *content, *pages[SCR_COUNT], *navbtn[SCR_COUNT];
-static lv_obj_t *sb_title, *sb_pill, *sb_msg, *sb_moon, *sb_k2, *sb_clock, *toast;
+static lv_obj_t *sb_title, *sb_pill, *sb_msg, *sb_hot, *sb_moon, *sb_k2, *sb_clock, *toast;
 static scr_id_t cur = SCR_HOME;
 static lv_timer_t *tick;
 static lv_timer_t *toast_timer;
@@ -41,6 +42,7 @@ scr_id_t ui_current(void) { return cur; }
 
 // ---- status bar ----
 static void fault_cb(lv_event_t *e) { k2core_faults_dialog(); }
+static void hot_cb(lv_event_t *e) { ui_show(SCR_NOZZLE); }
 
 static void build_statusbar(void)
 {
@@ -74,11 +76,28 @@ static void build_statusbar(void)
     lv_label_set_long_mode(sb_msg, LV_LABEL_LONG_DOT);
     if (layout_portrait()) lv_obj_add_flag(sb_title, LV_OBJ_FLAG_HIDDEN);
 
+    // "Nozzle hot" chip: after leaving Heat & unclog with the nozzle hot, back to it in one tap
+    sb_hot = lv_label_create(sb);
+    lv_obj_set_style_text_font(sb_hot, F14, 0);
+    lv_obj_set_style_text_color(sb_hot, lv_color_hex(C_NOZZLE), 0);
+    lv_obj_set_style_bg_color(sb_hot, lv_color_hex(0x2a1018), 0);
+    lv_obj_set_style_bg_opa(sb_hot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(sb_hot, lv_color_hex(C_NOZZLE), 0);
+    lv_obj_set_style_border_width(sb_hot, 1, 0);
+    lv_obj_set_style_radius(sb_hot, 12, 0);
+    lv_obj_set_style_pad_hor(sb_hot, 10, 0);
+    lv_obj_set_style_pad_ver(sb_hot, 4, 0);
+    lv_obj_add_flag(sb_hot, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(sb_hot, 10);
+    lv_obj_add_event_cb(sb_hot, hot_cb, LV_EVENT_CLICKED, NULL);
+    lv_label_set_text(sb_hot, "");
+    lv_obj_add_flag(sb_hot, LV_OBJ_FLAG_HIDDEN);
+
     sb_moon = mk_dot(sb);
     mk_label(sb, F12, C_MUTED, "MOONRAKER");
     sb_k2 = mk_dot(sb);
     mk_label(sb, F12, C_MUTED, "K2CTL");
-    sb_clock = mk_label(sb, F16, C_TEXT, "--:--");
+    sb_clock = mk_label(sb, F24, C_TEXT, "--:--");
 
     // spectrum hairline under the bar, k2ctl's mark; it sweeps while printing
     rect_t r = layout("statusbar");
@@ -101,10 +120,23 @@ static void update_statusbar(const printer_t *p)
     if (nl) *nl = 0;
     lbl_set(sb_msg, msg);
     lbl_color(sb_msg, !f ? C_MUTED : f->error ? C_BAD : C_WARN);
+    char hot[48];
+    bool show_hot = nozzle_hot_chip(p, hot, sizeof hot);
+    if (show_hot) lbl_set(sb_hot, hot);
+    vis(sb_hot, show_hot);
     time_t t = time(NULL);
     struct tm tm;
     localtime_r(&t, &tm);
-    lbl_setf(sb_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    // the colour changes once a second, the same colour as the status clock slide
+    static int clk_sec = -1;
+    if (tm.tm_sec != clk_sec) {
+        clk_sec = tm.tm_sec;
+        char clk[16];
+        fmt_clock(clk, sizeof clk, &tm, g_set.clock_seconds != 0);
+        lbl_set(sb_clock, clk);
+        lv_obj_set_style_text_color(sb_clock,
+            lv_color_hex(clock_color(tm.tm_hour * 3600 + tm.tm_min * 60 + tm.tm_sec)), 0);
+    }
 }
 
 // ---- navigation ----
@@ -123,7 +155,7 @@ static void build_navbar(void)
     lv_obj_set_style_pad_all(nb, 4, 0);
     lv_obj_set_style_pad_column(nb, 4, 0);
     lv_obj_set_flex_flow(nb, LV_FLEX_FLOW_ROW);
-    for (int i = 0; i < SCR_COUNT; i++) {
+    for (int i = 0; i < SCR_NAV_COUNT; i++) {
         lv_obj_t *b = lv_button_create(nb);
         lv_obj_remove_style_all(b);
         lv_obj_set_flex_grow(b, 1);
@@ -156,7 +188,7 @@ void ui_show(scr_id_t id)
     prof_mark("ui_show");
     scr_id_t from = cur;
     cur = id;
-    for (int i = 0; i < SCR_COUNT; i++) {
+    for (int i = 0; i < SCR_NAV_COUNT; i++) {
         if (i == (int)id) lv_obj_add_state(navbtn[i], LV_STATE_CHECKED);
         else lv_obj_remove_state(navbtn[i], LV_STATE_CHECKED);
     }
@@ -198,11 +230,17 @@ static void wake_watch(const printer_t *p)
         bool start = !strcmp(p->pstate, "printing") && strcmp(was, "paused");
         bool end = !strcmp(p->pstate, "complete") || !strcmp(p->pstate, "cancelled") || !strcmp(p->pstate, "error");
         if (was[0] && (start || end)) why = start ? "print start" : p->pstate;
+        // a print that finished while we watched: the celebration, over whatever is open
+        if (!strcmp(was, "printing") && !strcmp(p->pstate, "complete")) ui_finish_show(p);
         copy_str(was, sizeof was, p->pstate);
     }
     // k2core's print prep (heating, CFS) comes before print_stats says printing
     if (p->prep_running && !prep_was && was_armed) why = "print prep";
     prep_was = p->prep_running;
+    // a heat-and-unclog routine asking the user something
+    static char prompt_was[16];
+    if (p->uc_prompt_id[0] && strcmp(p->uc_prompt_id, prompt_was)) why = "unclog prompt";
+    copy_str(prompt_was, sizeof prompt_was, p->uc_prompt_id);
     if (why) {
         if (hal_blanked()) fprintf(stderr, "k2screen: panel woken: %s\n", why);
         hal_wake();
@@ -281,6 +319,8 @@ static void toast_hide(lv_timer_t *t)
     toast_timer = NULL;
 }
 
+static void toast_show(bool error, const char *buf);
+
 void ui_toast_fmt(bool error, const char *fmt, ...)
 {
     char buf[256];
@@ -289,9 +329,35 @@ void ui_toast_fmt(bool error, const char *fmt, ...)
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     fprintf(stderr, "k2screen: %s\n", buf);
+    toast_show(error, buf);
+}
+
+// the same without the log line (the caller logs its own, one line per event)
+void ui_toast_quiet(bool error, const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    toast_show(error, buf);
+}
+
+// the toast lives on the top layer; whatever deletes it (a clean of the layer) must not leave
+// the hide timer with a dangling pointer
+static void toast_gone(lv_event_t *e)
+{
+    if (lv_event_get_target_obj(e) != toast) return;
+    toast = NULL;
+    if (toast_timer) { lv_timer_delete(toast_timer); toast_timer = NULL; }
+}
+
+static void toast_show(bool error, const char *buf)
+{
     if (!root) return;
     if (!toast) {
         toast = lv_label_create(lv_layer_top());
+        lv_obj_add_event_cb(toast, toast_gone, LV_EVENT_DELETE, NULL);
         lv_obj_set_style_bg_opa(toast, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(toast, 9, 0);
         lv_obj_set_style_pad_hor(toast, 16, 0);

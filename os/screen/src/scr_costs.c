@@ -30,10 +30,7 @@ static const char *status_word(const char *s)
 
 static void day(char *out, size_t n, double t)
 {
-    time_t tt = (time_t)t;
-    struct tm tm;
-    localtime_r(&tt, &tm);
-    snprintf(out, n, "%04d-%02d-%02d %02d:%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
+    fmt_datetime(out, n, (time_t)t);
 }
 
 static void thumb_cb(void *ud, lv_image_dsc_t *img)

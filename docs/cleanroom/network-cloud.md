@@ -276,8 +276,8 @@ inferred come from names and observed values only.
 
 | Key | Type | Meaning | Source |
 |---|---|---|---|
-| `state` | int | 0 idle, 1 printing, 5 seen after a finished job | **[api.md]** |
-| `deviceState` | int | 0 seen idle | E16 |
+| `state` | int | Creality Print 7.3's table (deviceMgr bundle `printerStatus`): 0 idle, 1 printing, 2 complete, 3 failed, 4 aborted, 5 paused, 6 pausing, 7 stopping, 8 restoring, 9 printing. The "5 seen after a finished job" observation [O] was wrong or came from a paused job: the app shows 5 as "Printing Paused" and refuses to send to it (2026-10-17) | **[api.md]**, Creality Print 7.3 |
+| `deviceState` | int | 0 seen idle. Creality Print derives it from `state`: 0 for 0/2/3/4, 1 for 1/5; "send and print" needs 0 | E16, Creality Print 7.3 |
 | `printFileName` | str | full path of the current or last job | **[api.md]** |
 | `printFileType` | int | 1 seen | E16 |
 | `printId` | str | 24-hex cloud print id of the current or last job | E16 |
@@ -956,5 +956,5 @@ Fans [O], verified against the Klipper pins:
 - The socket on/off keys drive the fan to 100 %.
 - The pin value is the duty after a firmware fan curve, not the requested percent.
 - `temperature_fan chamber_fan` is a separate temperature-controlled filter fan (35 C target).
-- Device socket `state`: 0 standby, 1 printing, 5 seen after a finished job [O]. Treat Moonraker's
-  `print_stats.state` as the source of truth (C7).
+- Device socket `state`: 0 standby, 1 printing, 2 complete, 3 failed, 4 aborted, 5 paused (Creality
+  Print 7.3's table; appendix A). Treat Moonraker's `print_stats.state` as the source of truth (C7).

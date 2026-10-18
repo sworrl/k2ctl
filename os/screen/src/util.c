@@ -50,20 +50,6 @@ void fmt_bytes(char *out, size_t n, double b)
     else snprintf(out, n, "%.0f B", b);
 }
 
-// Same rule as k2ctl's dashboard: three decimals under one unit, two above.
-void fmt_money(char *out, size_t n, const char *cur, double v)
-{
-    if (!cur) cur = "$";
-    if (v > 0 && v < 1) snprintf(out, n, "%s%.3f", cur, v);
-    else snprintf(out, n, "%s%.2f", cur, v);
-}
-
-void fmt_grams(char *out, size_t n, double g)
-{
-    if (g >= 1000) snprintf(out, n, "%.2f kg", g / 1000);
-    else if (g < 10) snprintf(out, n, "%.1f g", g);
-    else snprintf(out, n, "%.0f g", g);
-}
 
 const char *base_name(const char *p)
 {

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=K2 tray
-Comment=Creality K2 status, filament slot swaps, webcam and sensors in the system tray
-Exec=k2ctl-tray
+Name=K2ctl
+Comment=Creality K2 status, controls, filament bays, camera, toolpath, costs and sensors in the system tray
+Exec=K2ctl
 Icon=k2ctl
 Terminal=false
 Categories=Utility;

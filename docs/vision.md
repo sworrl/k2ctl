@@ -19,6 +19,7 @@ logins stay off the printer, and the printer has no video decoder anyway.
 - [Using it from Claude Code and agy](#using-it-from-claude-code-and-agy)
 - [Providers: Claude, Gemini, both, or local](#providers-claude-gemini-both-or-local)
 - [The watcher](#the-watcher)
+- [Extrusion check for the feed watchdog](#extrusion-check-for-the-feed-watchdog)
 - [Checks](#checks)
 - [Security](#security)
 - [HTTP API](#http-api)
@@ -30,9 +31,10 @@ logins stay off the printer, and the printer has no video decoder anyway.
 
 | Piece | What it does |
 |---|---|
-| **Camera frames** | A JPEG of what the camera sees right now, from the live WebRTC stream (needs ffmpeg) or from the printer AI's own last capture (works without ffmpeg, only during a print). |
+| **Camera frames** | A JPEG of what the camera sees right now: first the camera service's plain HTTP snapshot (`http://<printer>:8000/snapshot.jpg`, under a second), then the live WebRTC stream (needs ffmpeg, at most 10 s), then the printer AI's own last capture (only during a print). |
 | **MCP server** | Tools for Claude Code, agy, Claude Desktop or anything else that speaks MCP: `camera_snapshot`, `printer_status`, `analyze_print`, `watch_events`, `watch_configure`, `pause_print`. |
 | **Vision checks** | Print health, first layer, plate clear, nozzle blob. Each one returns the same strict verdict (`ok`, `warn`, `fail`, `unknown`) with issues and a confidence, whatever model answered it. |
+| **Extrusion check** | While printing, compares two frames a few seconds apart and asks whether plastic is still coming out of the nozzle. Posts `feeding` / `not_feeding` / `unknown` to k2core's feed watchdog. Never pauses. Off by default. |
 | **Watcher** | Checks the camera on a timer during a print, does a first-layer check early on, notifies you on warn/fail, and can pause the print after repeated confident fails. Off by default. |
 | **Tokens and audit** | Every client gets its own token with only the scopes it needs. Every request is logged. |
 
@@ -134,6 +136,81 @@ While a print runs it does one `first_layer` check around layer 2 to 4, then a `
 pauses through k2ctl after `fail_streak` fails in a row, each at `min_confidence` or better. It never
 spends a model call while the printer is idle.
 
+## Extrusion check for the feed watchdog
+
+k2core's feed watchdog (`os/core`) looks for "the printer is extruding but the filament isn't
+moving" from every signal it has and weights each by how much it can be trusted. The camera is one
+of them (detector D5, weight 0.3). This check is what feeds it.
+
+> [!IMPORTANT]
+> This check only **posts evidence**. It never pauses, never calls k2ctl's pause, and ignores
+> `pause_on_fail`. k2core combines it with the other detectors and decides what to do.
+
+Off by default. Turn it on in `config.json` (restart k2eye), or without a restart through
+`POST /v1/watch` / the `watch_configure` MCP tool with `{"feed_enabled": true}`:
+
+```json
+"feed": {
+  "enabled": true,
+  "interval_s": 90,
+  "pair_gap_s": 5,
+  "providers": ["claude"],
+  "k2core": "http://192.168.13.215:7125",
+  "method": "k2core_feed_evidence",
+  "agent": "k2core",
+  "api_key_env": "",
+  "full_confidence_layer": 10,
+  "post_unknown": true
+}
+```
+
+| Key | Default | What it does |
+|---|---|---|
+| `enabled` | `false` | Run the check while the printer is printing |
+| `interval_s` | `90` | Seconds between checks (at least 30) |
+| `pair_gap_s` | `5` | Seconds between the two frames compared (0 to 30). 0 = compare with the previous check's frame |
+| `providers` | `watch.providers` | Which models answer. Several answer in parallel and are merged (below) |
+| `k2core` | `http://<printer>:7125` | Moonraker base URL |
+| `method` | `k2core_feed_evidence` | k2core's evidence method |
+| `agent` | `k2core` | Moonraker agent name k2core registers as |
+| `api_key_env` | none | Environment variable holding a Moonraker API key, if Moonraker wants one |
+| `full_confidence_layer` | `10` | Confidence is capped until this layer (below) |
+| `post_unknown` | `true` | Also post `unknown` (confidence 0), so k2core sees the camera is alive |
+
+How one check goes:
+
+1. Every 5 s it asks k2ctl for the job state. Nothing happens unless the state is `printing`.
+2. Every `interval_s` it grabs a frame, waits `pair_gap_s`, and grabs another. If the second frame
+   isn't newer (without ffmpeg the printer's own capture only refreshes about every 20 s), it uses
+   the frame from the previous check as the earlier one instead. With no earlier frame at all it
+   asks about a single frame.
+3. The two frames go to the model side by side, earlier on the left, and the model is asked whether
+   new material appeared at the nozzle between them or the nozzle moved with nothing coming out.
+   The prompt tells it the camera sits low at the front looking across the plate, so the first
+   layers are nearly edge-on, and to answer `unknown` rather than guess.
+4. Answers are merged: errors and `unknown` don't vote; if the rest disagree, the side with more
+   total confidence wins with the other side's confidence taken off, so a split vote is weak.
+5. The confidence is capped by how far the print is: layer / `full_confidence_layer`, between 0.1
+   and 1 (layer 1 = 0.1, layer 5 = 0.5, layer 10 on = 1). Without a layer number it uses elapsed
+   minutes instead. A single-frame check gets 0.6 of that cap.
+6. It posts to k2core:
+
+```json
+POST http://<printer>:7125/server/extensions/request
+{"agent": "k2core", "method": "k2core_feed_evidence",
+ "arguments": {"source": "k2eye", "kind": "verdict", "verdict": "not_feeding",
+               "confidence": 0.62, "ts": 1792300000}}
+```
+
+If the post fails (printer off, k2core not running) the check logs it and tries again next time.
+The last answer, each provider's answer, the cap used, and post counts are in `GET /v1/watch` under
+`feed`. k2core holds a camera verdict valid for 120 s, so `interval_s` above about 110 leaves gaps
+where D5 has no say; that's fine, it's a low-weight detector.
+
+Cost: with the defaults, one model call per provider every 90 s while printing (40 an hour). The CLI
+providers take a minute or more each, so keep this to one fast provider (an API or local model) if
+you can.
+
 ## Checks
 
 | Check | When | Looks for |
@@ -174,13 +251,13 @@ All routes but `/healthz` need `Authorization: Bearer <token>`.
 
 | Method | Path | Scope | What it does |
 |---|---|---|---|
-| GET | `/v1/frame.jpg?w=&source=` | view | A frame. `source` is `auto`, `live` or `printer`. Headers say the source and age. |
+| GET | `/v1/frame.jpg?w=&source=` | view | A frame. `source` is `auto`, `http`, `live` or `printer`. Headers say the source and age. |
 | GET | `/v1/status` | view | Job, temps, errors, the printer's own AI switches, camera and watcher state |
 | GET | `/v1/checks` | view | The checks and providers available |
 | GET | `/v1/events?n=` | view | Latest verdicts, newest first |
 | GET | `/v1/events/{id}/frame.jpg` | view | The frame a warn/fail verdict was based on |
 | POST | `/v1/analyze` | analyze | `{"check", "providers", "policy", "source"}`, all optional |
-| GET, POST | `/v1/watch` | view, control | Watcher settings and state |
+| GET, POST | `/v1/watch` | view, control | Watcher and extrusion check settings and state. POST also takes `feed_enabled` and `feed_interval_s` |
 | POST | `/v1/pause` | control | `{"confirm": true}` |
 | POST | `/mcp` | any | MCP, JSON-RPC 2.0 |
 
@@ -233,6 +310,15 @@ k2ctl serves the stock capture as `GET /api/camera/capture.jpg` (`?w=` to scale)
 
 ## How the camera is read
 
+`source: "auto"` (the default everywhere) tries, in order:
+
+1. **HTTP snapshot**: `GET http://<printer>:8000/snapshot.jpg`, a 1280x720 JPEG from the printer's
+   camera service, 3 s timeout. Set `"snapshot_url"` in `config.json` to point elsewhere, or `"off"`
+   to skip it. `source: "http"` uses only this.
+2. **Live WebRTC** (below), when ffmpeg is available. Capped at 10 s, keyframe wait included, so a
+   stream that never sends a keyframe can't hang a request. `source: "live"`.
+3. **Printer AI capture** through k2ctl. `source: "printer"`.
+
 The printer only offers H.264 over WebRTC on port 8000, with one HTTP round trip for signaling. k2eye
 opens a session with pion (Go), keeps the frames since the last keyframe, and when you ask for a still
 it hands that run to ffmpeg, which decodes it and writes the newest frame as JPEG. The session closes
@@ -250,8 +336,13 @@ in System Settings > Privacy & Security > Local Network. If it isn't listed, reb
 `make eye-install`: macOS needs the binary's LC_UUID to track the permission, and only the external
 linker writes one, which the installer uses.
 
-**Frames say `stale`.** The printer isn't streaming (WebRTC failed) and the printer capture is old
-because nothing is printing. Check `k2eye snap -source live /tmp/x.jpg`.
+**Frames say `stale`.** The HTTP snapshot and WebRTC both failed and the printer capture is old
+because nothing is printing. Check `k2eye snap -source http /tmp/x.jpg` and
+`k2eye snap -source live /tmp/x.jpg`.
+
+**`camera: no live frame within 10s` / `no keyframe received yet`.** The WebRTC session came up but
+the printer never sent a keyframe. The HTTP snapshot normally answers first; if it's down too,
+check the camera service on the printer.
 
 **`agy: ... Individual quota reached`.** Your Antigravity plan's limit. The other providers still vote.
 

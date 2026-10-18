@@ -4,38 +4,40 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QUrl>
+#include <functional>
 
-// Thin client for the k2ctl backend API.
+class QNetworkReply;
+
+// Client for the k2ctl API: plain http on the LAN, no auth. Every callback gets the parsed JSON,
+// an error string (empty on success) and the HTTP status, so a 409 with a body (CFS refusals)
+// can be told from a transport failure. An endpoint the printer's k2ctl does not have yet
+// answers with the dashboard's index.html; that is reported as "not on this k2ctl" (code 404).
 class ApiClient : public QObject {
     Q_OBJECT
 public:
+    using JsonCb = std::function<void(const QJsonValue &result, const QString &error, int code)>;
+    using BytesCb = std::function<void(const QByteArray &data, const QString &contentType, const QString &error, int code)>;
+
     explicit ApiClient(QObject *parent = nullptr);
-    void setBaseUrl(const QUrl &url) { m_base = url; }
+    void configure(const QString &server);
+    bool configured() const { return !m_base.isEmpty(); }
     QUrl baseUrl() const { return m_base; }
+    QString server() const { return m_base.toString(); }
+    // an absolute URL for a path (with query) on the backend
+    QUrl url(const QString &path) const;
 
-    void fetchStatus();
-    void fetchProfiles();
-    // force=true records a profile the catalog marks as not CFS-compatible anyway.
-    void setMaterial(int box, int slot, const QString &profileId, const QString &color = QString(), bool force = false);
-    // Multi-colour (rainbow) spool: the backend keeps the list and gives the printer the middle colour.
-    void setMaterialColors(int box, int slot, const QStringList &colors);
-    void printAction(const QString &action);
-    void setLight(bool on);
-    // Fans: body keys part|aux|chamber (percent) and/or part_on|aux_on|chamber_on (bool).
-    void setFans(const QJsonObject &body);
-    void applyRecommendedFans(const QString &profileId = QString());
+    // ctx: the callback is dropped if ctx is gone by the time the reply arrives (closed page).
+    void get(const QString &path, JsonCb cb, QObject *ctx = nullptr, int timeoutMs = 10000);
+    void post(const QString &path, const QJsonObject &body, JsonCb cb, QObject *ctx = nullptr, int timeoutMs = 30000);
+    void del(const QString &path, JsonCb cb, QObject *ctx = nullptr);
+    // GET raw bytes (images, gcode). Big files get a long timeout.
+    QNetworkReply *getBytes(const QString &path, BytesCb cb, QObject *ctx = nullptr, int timeoutMs = 20000);
 
-signals:
-    void statusReceived(const QJsonObject &status);
-    void profilesReceived(const QJsonArray &profiles);
-    void requestFailed(const QString &what, const QString &error);
-    void actionDone(const QString &what, const QJsonObject &result);
-    // The backend refused a CFS bay assignment (HTTP 409, cfs_incompatible).
-    void materialRefused(int box, int slot, const QString &profileId, const QString &reason);
+    static QString errorOf(const QJsonValue &v, const QString &fallback);
 
 private:
-    QNetworkReply *get(const QString &path);
-    QNetworkReply *post(const QString &path, const QJsonObject &body);
+    QNetworkRequest request(const QString &path, int timeoutMs) const;
+    void finishJson(QNetworkReply *r, const JsonCb &cb);
     QUrl m_base;
     QNetworkAccessManager m_nam;
 };

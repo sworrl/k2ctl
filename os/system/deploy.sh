@@ -54,7 +54,7 @@ assemble() {
   install -m 644 "$HERE/openk2.conf.example" "$out/etc/openk2.conf.example"
   install -m 644 "$HERE/61-openk2-camera" "$out/etc/61-openk2-camera"
   for name in k2core k2screen k2cam; do
-    if f=$(first_arm "$name" "$build" "$REPO/os/core/bin" "$REPO/os/screen/build" "$REPO/os/media/build"); then
+    if f=$(first_arm "$name" "$build" "$REPO/os/core/bin" "$REPO/os/screen/build/arm" "$REPO/os/screen/build" "$REPO/os/media/build"); then
       install -m 755 "$f" "$out/bin/$name"
       echo "  + $name from ${f#"$REPO"/}"
     fi
@@ -63,6 +63,16 @@ assemble() {
     [ -f "$f" ] || continue
     install -m 644 "$f" "$out/klipper/${f##*/}"
     echo "  + klipper/${f##*/}"
+  done
+  # k2screen's images: share/currency/<iso>/*.png (coins and notes) and share/brand/*.png (the
+  # k2ctl icon at 32, 64 and 128 px, copies of assets/k2ctl-icon-*.png)
+  for name in currency brand; do
+    [ -d "$REPO/os/screen/assets/$name" ] || continue
+    rm -rf "$out/share/$name"
+    mkdir -p "$out/share"
+    COPYFILE_DISABLE=1 cp -R "$REPO/os/screen/assets/$name" "$out/share/$name"
+    find "$out/share" -name '._*' -delete
+    echo "  + share/$name ($(find "$out/share/$name" -name '*.png' | wc -l | tr -d ' ') images)"
   done
   echo "built $(date '+%Y-%m-%d %H:%M:%S') from k2ctl $(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)" > "$out/VERSION"
 }
@@ -102,6 +112,7 @@ echo "==> $IP: staging bundle in $STAGE"
 # macOS: keep AppleDouble files out of the copy.
 PARTS=("$BUNDLE/bin" "$BUNDLE/etc")
 [ -d "$BUNDLE/klipper" ] && PARTS+=("$BUNDLE/klipper")
+[ -d "$BUNDLE/share" ] && PARTS+=("$BUNDLE/share")
 COPYFILE_DISABLE=1 "${SCP[@]}" -r "${PARTS[@]}" "root@$IP:$STAGE/"
 [ -f "$BUNDLE/VERSION" ] && "${SCP[@]}" "$BUNDLE/VERSION" "root@$IP:$STAGE/VERSION"
 

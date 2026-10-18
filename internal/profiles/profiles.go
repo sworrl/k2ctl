@@ -57,14 +57,26 @@ type DryRec struct {
 // without an explicit rule are judged by material type: flexible filaments
 // (TPU/TPE/flex) are refused, everything else is allowed.
 func (p Profile) CFSOK() (bool, string) {
+	if p.Flexible() {
+		return false, "flexible filament bends and binds in the CFS tubes and hub; the K2 CFS does not support it. Load it on the external spool holder"
+	}
 	if p.CFS != nil {
 		return p.CFS.OK, p.CFS.Reason
 	}
-	t := strings.ToUpper(p.Type + " " + p.Name)
-	if strings.Contains(t, "TPU") || strings.Contains(t, "TPE") || strings.Contains(t, "FLEX") {
-		return false, "flexible filament bends in the CFS tubes and jams feeding/unloading; load it on the external spool holder"
-	}
 	return true, ""
+}
+
+// Flexible reports a TPU/TPE/flex profile. The K2 CFS cannot feed it, and unlike other
+// CFS rules this one cannot be forced: the filament binds in the hub, and clearing that is
+// a teardown.
+func (p Profile) Flexible() bool {
+	t := strings.ToUpper(p.Type + " " + p.Name)
+	for _, k := range []string{"TPU", "TPE", "TPC", "FLEX", "SOFT", "ELASTIC", "RUBBER"} {
+		if strings.Contains(t, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // FanRec mirrors the Creality Print filament preset cooling keys:

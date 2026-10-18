@@ -13,6 +13,7 @@
 #include "fx.h"
 #include "net.h"
 #include "camera.h"
+#include "lapse.h"
 #include "toolpath.h"
 #include "hal.h"
 #include <math.h>
@@ -20,15 +21,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MV_LIVE, MV_MODEL, MV_CAM, MV_COUNT };
-static const char *VIEW_NAME[MV_COUNT] = { "LIVE PRINT", "FINISHED MODEL", "CAMERA" };
-static const char *TAB_NAME[MV_COUNT] = { "Live", "Model", "Cam" };
+enum { MV_ATTRACT, MV_LIVE, MV_MODEL, MV_CAM, MV_LAPSE, MV_COUNT };
+static const char *VIEW_NAME[MV_COUNT] = { "STATUS", "LIVE PRINT", "FINISHED MODEL", "CAMERA", "TIMELAPSE SO FAR" };
+static const char *TAB_NAME[MV_COUNT] = { "Info", "Live", "Model", "Cam", "Lapse" };
 
 static lv_obj_t *card, *img, *marker, *lbl_head, *lbl_title, *lbl_info, *lbl_pos, *lbl_msg, *btn_proj, *tabs[MV_COUNT];
 static lv_obj_t *cover, *edge;
 static lv_image_dsc_t dsc;
 static int vw, vh;
-static int view = MV_LIVE;
+static int view = MV_ATTRACT;     // idle default: the status slides, not the last model
 static uint32_t view_since;
 
 static uint32_t *blank;               // shown while a view has nothing yet
@@ -60,9 +61,9 @@ static bool orb_busy, orb_detail_done;
 static uint32_t drag_until;
 static int orb_gen;
 
-// ---- camera view ----
-static uint32_t *cam_px;
-static lv_timer_t *cam_timer, *anim_timer;
+// ---- camera and timelapse views ----
+static uint32_t *cam_px, *lapse_px;
+static lv_timer_t *cam_timer, *anim_timer, *lapse_timer;
 
 // ---- marker ----
 static float mk_x, mk_y, mk_tx, mk_ty;
@@ -397,11 +398,62 @@ static void cam_tick(lv_timer_t *t)
     }
 }
 
+// ---- timelapse ----
+static void lapse_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (view != MV_LAPSE || !lapse_px || hal_blanked()) return;
+    if (lapse_take(lapse_px, vw, vh)) {
+        if (dsc.data != (const uint8_t *)lapse_px) show_buffer(lapse_px);
+        else { lv_image_cache_drop(&dsc); lv_obj_invalidate(img); }
+    }
+}
+
 // ---- switching views ----
+// The camera picture fades in when the camera view opens and fades out before any other view
+// replaces it, so the light comes up and goes down softly.
+static void img_opa(void *o, int32_t v) { lv_obj_set_style_opa((lv_obj_t *)o, (lv_opa_t)v, 0); }
+
+static void cam_fade(lv_obj_t *o, int from, int to, uint32_t ms, lv_anim_ready_cb_t ready)
+{
+    lv_anim_t a;
+    lv_anim_delete(o, img_opa);      // a new fade replaces one still running
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, o);
+    lv_anim_set_exec_cb(&a, img_opa);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, ms);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    if (ready) lv_anim_set_ready_cb(&a, ready);
+    lv_anim_start(&a);
+}
+
+static int cam_leave_to = -1;        // view to switch to once the camera has faded out
+static void set_view_now(int v, bool fade_in);
+
+static void cam_leave_done(lv_anim_t *a)
+{
+    (void)a;
+    int to = cam_leave_to;
+    cam_leave_to = -1;
+    set_view_now(to, true);
+}
+
 static void set_view(int v)
 {
     if (v < 0) v = MV_COUNT - 1;
     if (v >= MV_COUNT) v = 0;
+    if (cam_leave_to >= 0) { cam_leave_to = v; return; }        // already fading out: take the latest pick
+    if (view == MV_CAM && v != MV_CAM) {
+        cam_leave_to = v;
+        cam_fade(img, 255, 0, 300, cam_leave_done);
+        return;
+    }
+    set_view_now(v, false);
+}
+
+static void set_view_now(int v, bool fade_in)
+{
     view = v;
     view_since = now_ms();
     for (int i = 0; i < MV_COUNT; i++) {
@@ -410,17 +462,36 @@ static void set_view(int v)
     }
     lbl_set(lbl_head, VIEW_NAME[v]);
     cam_set_active(v == MV_CAM, vw, vh);
+    lapse_set_active(v == MV_LAPSE, vw, vh);
     if (cam_timer) { if (v == MV_CAM) lv_timer_resume(cam_timer); else lv_timer_pause(cam_timer); }
+    if (lapse_timer) { if (v == MV_LAPSE) lv_timer_resume(lapse_timer); else lv_timer_pause(lapse_timer); }
     if (v == MV_LIVE) show_buffer(live.px);
     else if (v == MV_MODEL) { show_buffer(orb.px); request_orbit(); }
     else {
-        show_buffer(blank);              // cam_tick switches to the camera buffer on the first frame
+        show_buffer(blank);              // cam_tick / lapse_tick switch to their buffer on the first frame
     }
     vis(btn_proj, v == MV_LIVE);
     if (marker && v != MV_LIVE) { lv_obj_add_flag(marker, LV_OBJ_FLAG_HIDDEN); mk_on = false; }
+    attract_show(v == MV_ATTRACT);
+    vis(img, v != MV_ATTRACT);
+    if (v == MV_CAM) {
+        lv_obj_set_style_opa(img, 0, 0);
+        cam_fade(img, 0, 255, 700, NULL);     // the camera light comes up
+    } else if (fade_in) {
+        lv_obj_set_style_opa(img, 0, 0);
+        cam_fade(img, 0, 255, 400, NULL);
+    } else {
+        lv_obj_set_style_opa(img, LV_OPA_COVER, 0);
+    }
 }
 
-void model_set_view(int v) { set_view(v); }
+// public numbers: 0 live, 1 finished model, 2 camera, 3 status, 4 timelapse (the internal
+// order starts with status)
+void model_set_view(int v)
+{
+    static const int internal[5] = { MV_LIVE, MV_MODEL, MV_CAM, MV_ATTRACT, MV_LAPSE };
+    set_view(internal[v >= 0 && v < 5 ? v : 0]);
+}
 void model_view_size(int *w, int *h) { *w = vw; *h = vh; }
 
 static void tab_cb(lv_event_t *e) { set_view((int)(intptr_t)lv_event_get_user_data(e)); }
@@ -536,11 +607,12 @@ void model_create(lv_obj_t *parent, int w, int h)
     // the image sits under the header and footer rows
     int nw = w - 2, nh = h - 2;
     if (nw != vw || nh != vh) {
-        free(live.px); free(orb.px); free(cam_px); free(blank);
+        free(live.px); free(orb.px); free(cam_px); free(lapse_px); free(blank);
         memset(&live, 0, sizeof live);
         memset(&orb, 0, sizeof orb);
         vw = nw; vh = nh;
         cam_px = malloc((size_t)vw * vh * 4);
+        lapse_px = malloc((size_t)vw * vh * 4);
         blank = malloc((size_t)vw * vh * 4);
         for (int i = 0; i < vw * vh; i++) blank[i] = 0xff03050au;
         orb_detail_done = false;
@@ -600,14 +672,15 @@ void model_create(lv_obj_t *parent, int w, int h)
     lv_obj_set_pos(lbl_head, 12, 10);
     lbl_title = mk_label(card, F16, C_TEXT, "");
     lv_obj_set_pos(lbl_title, 12, 26);
-    label_clip(lbl_title, w - 200);
+    // five tabs, 52 px at a 56 px pitch, leave the title the left third of the header
+    label_clip(lbl_title, w - 20 - MV_COUNT * 56);
 
     for (int i = MV_COUNT - 1; i >= 0; i--) {
         tabs[i] = mk_btn(card, NULL, TAB_NAME[i], BTN_NORMAL);
-        lv_obj_set_size(tabs[i], 56, 32);
+        lv_obj_set_size(tabs[i], 52, 32);
         lv_obj_set_style_text_font(tabs[i], F14, 0);
-        lv_obj_set_style_pad_hor(tabs[i], 4, 0);
-        lv_obj_align(tabs[i], LV_ALIGN_TOP_RIGHT, -10 - (MV_COUNT - 1 - i) * 60, 10);
+        lv_obj_set_style_pad_hor(tabs[i], 2, 0);
+        lv_obj_align(tabs[i], LV_ALIGN_TOP_RIGHT, -10 - (MV_COUNT - 1 - i) * 56, 10);
         lv_obj_add_event_cb(tabs[i], tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
     }
     btn_proj = mk_btn(card, NULL, "", BTN_NORMAL);
@@ -625,7 +698,10 @@ void model_create(lv_obj_t *parent, int w, int h)
     lv_obj_set_style_text_align(lbl_msg, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl_msg);
 
+    attract_create(card, w, h);
+
     if (!cam_timer) cam_timer = lv_timer_create(cam_tick, 33, NULL);
+    if (!lapse_timer) lapse_timer = lv_timer_create(lapse_tick, 80, NULL);
     if (!anim_timer) anim_timer = lv_timer_create(anim_tick, 33, NULL);
     drawn_layer = -1;
     set_view(view);
@@ -640,9 +716,11 @@ void model_update(const printer_t *p)
 
     // dark panel: no camera fetch or decode, no gcode load, no drawing. On wake the view is
     // set up again (the camera reconnects) and one full render catches the live view up.
+    lapse_poll(p);                      // keeps collecting frames while a job runs, view or no view
     if (hal_blanked()) {
         dark = true;
         cam_set_active(false, vw, vh);  // every tick: a rebuild while dark would turn it back on
+        lapse_set_active(false, vw, vh);
         return;
     }
     if (dark) {
@@ -659,10 +737,27 @@ void model_update(const printer_t *p)
     else if (load_err[0] && want[0] && !loading && now_ms() - load_failed_at >= 10000)
         start_load(want);
 
-    // auto-cycle between the views
-    if (g_set.view_cycle_s > 0 && now_ms() - view_since > (uint32_t)g_set.view_cycle_s * 1000u &&
+    // a print starting brings up the live view; a print ending returns to the status slides
+    static bool was_job;
+    if (has_job && !was_job) set_view(MV_LIVE);
+    if (!has_job && was_job) set_view(MV_ATTRACT);
+    was_job = has_job;
+
+    if (view == MV_ATTRACT) {
+        attract_update(p);
+        lbl_set(lbl_info, "");
+        lbl_set(lbl_pos, "");
+        lbl_set(lbl_msg, "");
+        lbl_set(lbl_title, "");
+        vis(marker, false);
+        mk_on = false;
+        return;
+    }
+
+    // auto-cycle between the views, only while printing (idle shows the status slides)
+    if (g_set.view_cycle_s > 0 && has_job && now_ms() - view_since > (uint32_t)g_set.view_cycle_s * 1000u &&
         now_ms() - hal_last_input_ms() > 3000)
-        set_view(view + 1);
+        set_view(view + 1 == MV_COUNT ? MV_LIVE : view + 1);
 
     lbl_set(lv_obj_get_child(btn_proj, 0), g_set.view_top ? "top" : "iso");
 
@@ -672,6 +767,10 @@ void model_update(const printer_t *p)
         cam_status(buf, sizeof buf);
         lbl_set(lbl_info, buf);
         lbl_set(lbl_msg, dsc.data == (const uint8_t *)cam_px ? "" : buf);
+    } else if (view == MV_LAPSE) {
+        lapse_status(buf, sizeof buf);
+        lbl_set(lbl_info, buf);
+        lbl_set(lbl_msg, dsc.data == (const uint8_t *)lapse_px ? "" : buf);
     } else if (loading) {
         if (load_total > 0) snprintf(buf, sizeof buf, "Reading gcode %ld%%", load_bytes * 100 / load_total);
         else snprintf(buf, sizeof buf, "Reading gcode %.1f MB", load_bytes / 1048576.0);
@@ -684,7 +783,7 @@ void model_update(const printer_t *p)
     }
     lbl_set(lbl_title, want[0] ? base_name(want) : "");
 
-    if (view == MV_CAM) { vis(marker, false); mk_on = false; lbl_set(lbl_pos, ""); return; }
+    if (view == MV_CAM || view == MV_LAPSE) { vis(marker, false); mk_on = false; lbl_set(lbl_pos, ""); return; }
     if (!tp || loading) {
         lbl_set(lbl_info, "");
         lbl_set(lbl_pos, "");

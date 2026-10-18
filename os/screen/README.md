@@ -18,14 +18,15 @@ Creality IPC, no shared memory, no cloud.
 
 | Screen | What it does | Talks to |
 |---|---|---|
-| Home | status bar, job card (glowing progress ring, time left, layer, speed), nozzle/bed/chamber temps (numbers roll), quick buttons (pause/resume, stop, light, fans, move, files), the model area | Moonraker |
+| Home | status bar, job card (glowing progress ring with the cost so far under the percent, time left, layer, speed), nozzle/bed/chamber temps (numbers roll), quick buttons (pause/resume, stop, light, unclog, move, files), the model area (Info, Live, Model, Cam, Lapse) | Moonraker, k2ctl `GET /api/jobs`, k2cam `/timelapse/*` |
 | Model area: Live | the job's gcode as a toolpath, iso or top view. Finished moves in the filament colors, the rest as a faint ghost. New moves go on bright and fade into their color as the print grows; the printhead is a pulsing marker at `motion_report.live_position`. A scan line uncovers the model when a file loads | Moonraker file API, `print_stats`, `virtual_sdcard`, `motion_report` |
 | Model area: Model | the whole toolpath, turning slowly (auto-orbit) or dragged left/right by hand | same |
 | Model area: Camera | the printer camera from k2cam (see "Camera") | k2cam on 127.0.0.1:8000 |
 | Files | gcode files newest first, slicer thumbnails, time and weight, cost estimate from k2ctl, Preview and Print (with a confirm that shows the estimate) | Moonraker, k2ctl `POST /api/costs/estimate` |
 | Temps | nozzle and bed targets (step buttons, tap the target to type one), presets, cool down | Moonraker (`M104`, `M140`) |
-| Move | home all, home XY, jog with 0.1/1/10/50 mm steps, motors off, emergency stop | Moonraker |
-| CFS | every bay with color, type, percent left, which one feeds. Tap a bay to set its filament profile, re-read its tag or clear its error | k2ctl `/api/status`, `/api/profiles`, `/api/cfs/{box}/{slot}/material`; k2core `k2core_cfs_action` |
+| Move | home all, home XY, jog with 0.1/1/10/50 mm steps, Heat & unclog, Unlock head (confirm first, warns when the nozzle is hot; `k2core_unclog_unlock`, plain `M84` without k2core), emergency stop | Moonraker, k2core |
+| Heat & unclog (no nav button: from the home quick button "Unclog", from Move, and the status bar's "Nozzle hot" chip) | big live nozzle temperature and target (tap to type one) with a heating bar, the idle-off countdown, the toolhead filament sensor, Off always there; material chips that heat in one tap (k2core's `unclog.materials`); Extrude/Retract with 5/10/25/50/100 mm and Slow 1/Normal 3/Fast 6 mm/s, greyed while cold, Stop while anything moves; Purge chute, Unlock head, Access (front), Home (when not homed); routines Pull out, Purge, Cold pull, Cut, Cool down in a panel with a small animation of the step, the step, progress, the prompt and its buttons, Cancel always; Hand guide. A greyed button still takes a tap and says why (toast and the extruder card's note); a failed or unanswered k2core call shows its error the same way. Pull out that slips (the sensor never clears) says "Extruder slipping" and offers Unlock head and the Hand guide. Paused: heat, jogs and the purge chute only. Printing: read only. Leaving with the nozzle hot puts "Nozzle hot, 210°" in the status bar; a routine prompt wakes a dark panel | k2core `k2core_unclog_*`, `k2core_status.unclog` |
+| CFS | the toolhead card (what is loaded and from where, the toolhead's filament switch, whether prints feed from the CFS or the spool holder, load/unload progress with Stop), the spool holder's guided load and unload (below), every bay with color, type, percent left, which one feeds. Tap a bay to load it, unload the toolhead, set its filament profile, re-read its tag or clear its error | Moonraker (`filament_switch_sensor`, `box`, `filament_rack`); k2ctl `/api/status`, `/api/profiles`, `/api/cfs/{box}/{slot}/material`; k2core `k2core_cfs_action`, `k2core_status.cfs_op` |
 | Fans | part, aux, chamber exhaust sliders, off/100 % buttons, light, recommended fans for the loaded filament | k2ctl `/api/fans`, `/api/fans/recommended`, `/api/light` |
 | Costs | every past print with filament and electricity cost, totals, failed prints, per-job detail with the materials | k2ctl `GET /api/jobs`, `/api/jobs/{id}/thumb` |
 | k2ctl | k2ctl's address with a QR code for a phone, its HTTPS name, whether it's up and its version, and k2ctl's own settings (below) | k2ctl |
@@ -33,6 +34,70 @@ Creality IPC, no shared memory, no cloud.
 
 Tap the model area (or the Live/Model/Cam tabs) to switch views, swipe left/right on Live and
 Camera. Settings can cycle the views on a timer.
+
+### Finish screen
+
+`src/finish.c`. When print_stats goes from printing to complete while the screen is watching,
+the whole panel celebrates: confetti in the spectrum colours drifts and sways down, a green ring
+with a check pops in, then "Print finished", the file, its duration and cost, and where it fed
+from. The one useful button is right there: a job that fed from the spool holder gets "Unload
+the spool holder" (opens the Filament page's unload guide) and "Later"; a CFS job gets "Done".
+A tap anywhere or 25 s closes it. It never opens for a job that was already finished when the
+screen started, and it wakes a blanked panel. Shot: `finish.png`.
+
+### Hand-clearing guide (heat and unclog)
+
+For a filament Pull out cannot move (`src/guide.c`, pictures in `src/uca.c`). Eleven steps, each
+with a drawn animation (LVGL shapes and one animation, no image or video files), Back/Next, the
+live nozzle temperature at the top and the buttons the step needs: heat to the material
+temperature (Heat, Nozzle off), unlock the head (Unlock head), bring the head to the front,
+pull the filament up from the top while the extruder backs out (Retract 10 mm, It came out),
+let it cool (Nozzle off, Cool down; Next waits until the nozzle is under 50 °C), open the
+toolhead cover, free the extruder, clear the gears, put it back together, home (Home), purge at
+the chute (Purge, Nozzle off). The wording is generic: no part numbers or screw counts that
+were not verified. Opened from the unclog screen's Hand guide button, and offered by the
+routine panel when Pull out reports the extruder slipping (opens at Unlock the head).
+
+The animations stop while the panel is dark, at the basic effects level and while the effects
+governor sheds everything but the essentials; the picture then holds a still pose. The routine
+panels (Pull out, Cold pull, Purge, Cool down) use the same pictures for the current step:
+heating, cooling, filament going in or out, a hand pulling, the gears turning without the
+filament moving.
+
+### Spool holder guides
+
+`src/wizard.c`. "Load spool holder" on the CFS page (or tapping the holder's tile) opens a
+step-by-step guide with a small animated picture of the printer's back: the CFS on top, the
+inlet on the hub, the tube down to the toolhead, the spool on its holder. Next only lights when
+the printer confirms the step, so the guide cannot be run ahead of the machine:
+
+1. Before you start: the printer must be idle, and if CFS filament is in the toolhead (a bay is
+   feeding, or the box module says so) the step offers "Unload it to the CFS" (k2core `unload`,
+   `BOX_QUIT_MATERIAL`) and waits for it.
+2. Hang the spool (the spool turns in the picture).
+3. Push the filament in: a bead travels spool → inlet → hub → toolhead until the toolhead's
+   switch (`filament_switch_sensor filament_sensor`) reads filament; after 20 s "Next anyway".
+   The switch sits behind the extruder gears, so a hand-fed end that stops at the gears is not
+   seen yet: the step offers "Heat the nozzle" (M104 to a temperature for the holder's type)
+   and then "Pull 20 mm in with the extruder" (a slow relative `G1 E20 F240`) until it is. The
+   heat is turned off again when the guide closes unless a load ran.
+4. Tell the printer what it is: opens the profile picker for the holder (k2ctl box type 1), which
+   k2core turns into `FILAMENT_RACK_MODIFY` with the generic code for the type when the profile
+   has no Creality id; the holder's material sets the loading temperature.
+5. Load it: "Start loading" runs k2core's `load` for box 0 (`LOAD_MATERIAL`: heat, purge). The
+   status line shows the step and nozzle temperature from `k2core_status.cfs_op`, Stop cancels,
+   the nozzle glows and a strand grows in the picture. Next lights on `stage: done`; a failure
+   shows the error and "Try again".
+6. Ready to print: explains that k2core switches CFS printing off for a TPU job by itself, with
+   a button to switch to "spool holder only" (`BOX_ENABLE_CFS_PRINT ENABLE=0`) for every print.
+
+"Unload spool holder" is the other half: release (k2core `unload` for box 0, `QUIT_MATERIAL`:
+heat, cut, back the end out), pull it out by hand (waits for the switch to clear), switch CFS
+printing back on. A successful load also plays `sound.load_tune` (os/core/API.md).
+
+Shots: `cfs.png`, `load-guide-1-intro.png` … `load-guide-6-done.png`, `unload-guide-3-pull.png`
+(the desktop walk drives the steps through `ui_guide_step` / `ui_guide_act` against the fake
+printer's 6 s load).
 
 Screenshots of every screen are in [`shots/`](shots/): `home.png`, `home-model-view.png`,
 `home-camera-view.png`, `home-portrait.png`, `home-top-view.png`, `files.png`,
@@ -153,6 +218,49 @@ PNG and JPEG thumbnails are decoded; QOI ones are skipped. Long file names wrap 
 lines ending in "..." in the list (the size line moves down under them; every row stays 70 px) and
 in the detail panel.
 
+### Timelapse so far
+
+The model area's fifth tab, `Lapse` (`src/lapse.c`). k2cam keeps one keyframe per layer of the
+running print and serves them as `GET /timelapse/frames` (count) and
+`GET /timelapse/frame/<n>.jpg?w=` (os/media/README.md, "Timelapse so far"). While a job runs a
+fetch thread (nice 10) asks for the count every 4 s and pulls each new frame once as a JPEG at
+the view's width, never more than one every 0.7 s (k2cam decodes each with ffmpeg and refuses
+more than two a second). The JPEGs are kept, up to 400 of them (about 10 MB for a long print),
+and decoded with TJpgDec for playback: with the tab open the layers play as a loop at 6 fps,
+hold on the newest frame for 1.5 s, and start over. The bottom line reads "Timelapse: 23
+layers so far   frame 9 / 23". An older k2cam without the endpoint says so. The frames stay
+until the next print starts. The fake printer serves 24 drawn frames from `tools/samples/lapse/`
+so the screenshot walk covers it (`shots/home-timelapse-view.png`).
+
+### Time left on the job card
+
+`src/job.c`. The ring and the percent are the slicer's M73 progress (`display_status.progress`,
+time based) when the file sends it, else bytes read. The time left is the slicer's estimate
+scaled by that progress and blended towards the print's own pace as it goes,
+`(1-p)*((1-p)*estimate + elapsed)`, so it starts at the slicer's number and ends on the measured
+one. The estimate comes with the job on Creality's Klipper (`virtual_sdcard.cur_print_data`); on
+stock Klipper k2screen asks `server.files.metadata` and then reads the file's head and tail as
+above. "Elapsed over bytes read" alone (the old formula) began at many hours and fell by minutes a
+second: the start gcode heats the bed and dwells five minutes, and the first solid layers are slow.
+
+### Money leaving
+
+While a job runs, what it has cost so far (filament plus metered electricity, from k2ctl's
+ledger entry for the file) sits under the percent in the ring, `$1.27`. `k2ctl.c` samples
+`/api/jobs` every 10 s while printing; between samples the figure climbs at the rate of the last
+two samples. Every minor unit that ticks over sends real money floating up out of the figure,
+swaying and turning over once as it fades (`fx_money`): the largest coin or note of the region's
+currency that the new total is a whole multiple of, so in dollars every cent is a cent, every
+fifth a nickel, the 25th a quarter, and at each whole dollar a dollar bill (bigger, slower, and the
+figure flinches two pixels). Yen tick by the yen, Canadian dollars by the nickel. The pictures
+are photographs of the actual coins and notes, `assets/currency/<iso>/coin_<minor>_32.png` and
+`note_<minor>_96.png` (see `assets/currency/README.md` for sources and licences), installed to
+`/mnt/UDISK/openk2/share/currency` by the bundle (`assets/brand/k2ctl-icon-{32,64,128}.png`, the
+app icon, goes to `share/brand` the same way); a denomination without a picture floats as the
+currency's symbol. At the tray's pace (about 55 cents an hour) that is one coin a minute. Off at
+the basic effects level, when the governor sheds, and on a dark panel; the ring clips the money
+so nothing redraws outside it.
+
 ### k2ctl section
 
 Changes k2ctl's settings through k2ctl's own API, nothing is edited behind its back:
@@ -212,9 +320,12 @@ right, the "Touch fixes" switches flip X, flip Y, or swap the axes.
   is never held in memory). Moves are tagged with their byte offset, so "finished" is exactly
   `file_position` from `virtual_sdcard`. Short moves are merged into chords under a pixel long;
   big files are capped at 3 million segments (about 48 MB) and say "(trimmed)" if they hit it.
-- k2core calls follow `os/core/API.md`: `server.extensions.request` with agent `k2core`. Print start
-  uses `k2core_print_start` when k2core answers `k2core_status`, else `printer.print.start` (same
-  as Fluidd/Orca). If k2core blocks a start, its problem list is shown. `k2core:state` events feed
+- k2core calls follow `os/core/API.md`: `server.extensions.request` with agent `k2core`. Every
+  print start (Files screen, finish screen's print again) calls `k2core_print_start` while
+  Moonraker is up, even before k2core's first status answer, so k2core's CFS map and
+  `load_slot` always run; `printer.print.start` (same as Fluidd/Orca) only when Moonraker
+  answers that there is no k2core agent, or with `use_k2core = 0`. Stop on home calls
+  `k2core_print_cancel` (it stops k2core's prep too), `printer.print.cancel` without k2core. If k2core blocks a start, its problem list is shown. `k2core:state` events feed
   the prep progress in the status bar and the fault list; `k2core:fault` shows a toast. The status
   bar shows the newest active fault (red for errors, amber for warnings). Tap it for a dialog with
   the full message, when it happened (`time`), whether a print was running, how many more are
@@ -224,6 +335,11 @@ right, the "Touch fixes" switches flip X, flip Y, or swap the axes.
   longer shown once a new print starts; it stays in k2core's list. A pending power-loss resume shows
   "Power-loss resume is not supported. The print must be restarted." with a discard button, as
   API.md asks.
+- Empty toolhead: when k2core paused a print because the toolhead was empty with the CFS on
+  (`k2core_status.empty_head`, fault 9010), home's play button reads **Load T1A and resume**
+  and the fault dialog offers the same in place of Clear. Both call `k2core_print_load_resume`
+  (`{"slot": "T1A", "clear_error": true}`); k2core loads and verifies the slot, reheats and
+  resumes, and the offer goes away. While it loads the button reads "Loading T1A".
 - CFS bays come from k2ctl while k2ctl is up (the profile picker posts k2ctl's own box/slot ids),
   from k2core's status otherwise.
 
@@ -235,6 +351,13 @@ right, the "Touch fixes" switches flip X, flip Y, or swap the axes.
 - Presets are locked while printing; the step buttons aren't (tuning mid-print).
 - Stop, E-stop, print start and revert all ask first.
 - Revert is refused while a print is running or paused.
+- Heat & unclog: every action goes through k2core, which enforces the rules (nothing while
+  printing, only heat/jog/purge chute while paused, jogs refused below `min_extrude_temp`,
+  positions only when homed, heater watchdog); the screen greys the same buttons first. A
+  greyed button is never silent: the tap shows and logs the reason. Unlock head always asks
+  first and warns when the nozzle is at or above 50 °C.
+- Every k2core heat-and-unclog call logs one line (`k2screen: unclog <method> <args> -> <result
+  or error>`); a call k2core never answers fails after 45 s with "k2core did not answer".
 
 ## Install and run
 
@@ -275,7 +398,37 @@ fx_level = 2          # 2 full, 1 lite, 0 basic
 overlay = 0
 ambient_s = 60
 view_cycle_s = 0      # model area cycles Live/Model/Camera every N s, 0 = off
+locale = auto         # region: auto (from the time zone) or en_US, en_GB, de_DE, fr_FR, ja_JP, ...
+currency = auto       # coins and notes shown: auto (k2ctl's symbol read in the region) or USD, EUR, GBP, JPY, ...
+number_style = 0      # 0 as the region, 1 1,234.56  2 1.234,56  3 1 234,56  4 1'234.56  5 12,34,567.89
+date_style = 0        # 0 as the region, 1 2026-10-17  2 17/10/2026  3 17.10.2026  4 10/17/2026  5 2026/10/17  6 17-10-2026  7 2026. 10. 17.
+clock_style = 0       # 0 as the region, 1 14:05  2 14.05  3 14h05  4 9:05 (no leading zero). All 24-hour; there is no AM/PM
+clock_seconds = 1     # status bar clock with seconds
+temp_unit = 0         # 0 °C, 1 °F (targets are still sent to Klipper in °C)
+length_unit = 0       # 0 mm, 1 inches
+weight_unit = 0       # 0 grams, 1 ounces
+assets = /mnt/UDISK/openk2/share   # currency/<iso>/*.png (the bundle's share/)
 ```
+
+### Finish tune
+
+Settings has a "Finish tune" row: "beep only", "random" (a different song each time a print
+completes), or one of the long tunes k2core knows (`k2core_tunes` `complete_names`), with a
+Play button. Picking one calls `k2core_sound`, which saves it into core.json and plays it when
+a print completes; Play calls `k2core_beep`. The short alert tunes (start of a print, faults)
+are set through `k2core_sound` (`start_tune`, `fault_tune`). The buzzer pin is also the SoC's
+pwm6, so k2core plays each note as a hardware square wave (os/core/API.md, `k2core_beep`).
+
+### Region and locale
+
+`src/locale.c`. The region decides how numbers, money, dates and the clock are written; every
+piece can be overridden in Settings. "auto" reads the printer's time zone (`/etc/localtime`,
+`$TZ`, then OpenWrt's `/etc/config/system`): America/New_York is `en_US`, Europe/Berlin `de_DE`,
+Asia/Tokyo `ja_JP`, and so on for 29 regions. Clocks are 24-hour in every style the world uses
+(14:05, 14.05, 14h05, 9:05) and never 12-hour: that is a rule of this screen, not an omission.
+Money keeps k2ctl's amounts and symbol and writes them the region's way (`1,20 €`, `¥1,234`,
+`1'234.56 CHF`), with three decimals under one unit as the dashboard does. Temperatures can show in
+°F (targets are still set in °C), lengths in inches, weights in ounces.
 
 The screen blanks after `sleep_min` minutes by setting the backlight to 0 (`screen.sh off` leaves
 it lit on this kernel, `docs/cleanroom/core-ui.md` section 5). It wakes at `brightness`, so a
@@ -300,7 +453,32 @@ start goes through k2core when it's there and falls back to `printer.print.start
 (`tools/fake_printer.py --no-k2core`). A second short run (`fake_printer.py --done`,
 `k2screen-sim --case done`) shows a completed job at 100 % with two k2core faults from its end, opens
 the fault dialog, clears one, fills both framebuffer pages with magenta and sends SIGCONT (it fails
-if any magenta pixel survives), then starts a new print. See [BUILD.md](BUILD.md).
+if any magenta pixel survives), then starts a new print. A fourth run (`fake_printer.py --idle`,
+`k2screen-sim --case unclog`, `--extra` for more PNGs) opens Heat & unclog from the home quick
+button and from Move, heats PLA, homes, jogs and stops, runs Pull out to its prompt (blanking the
+panel first: the prompt must wake it), checks the "Nozzle hot" chip, the paused and printing
+limits and cancel at a prompt, and writes `shots/unclog.png` and `shots/unclog-routine.png`.
+Since 2026-10-18 it taps every button through the touch path and asks the fake k2core
+(`fake_calls`) what arrived: each tap must reach k2core with the right method and arguments,
+and a greyed button must send nothing and show why. It also covers Unlock head here and on
+Move, pull out slipping with its offers, and a refused and an unanswered call
+(`fake_set {"fail_next": ...}`, `{"hang_next": true}`). A fifth run (`--case guide`) walks the
+hand-clearing guide: every step, its buttons and calls, the wait for under 50 °C before the
+toolhead is opened, no frames drawn while the panel is dark, and writes `shots/guide.png`
+(`--extra` writes one PNG per step). A sixth run (`fake_printer.py --emptyhead`,
+`--case emptyhead`) starts with a print k2core paused for an empty toolhead: it checks home's
+"Load T1A and resume", the fault dialog, that the tap reaches `k2core_print_load_resume`, that
+the offer goes after the resume, that Stop calls `k2core_print_cancel`, and that a file start
+before k2core's first status answer still goes to `k2core_print_start`
+(`shots/home-empty-head.png`, `fault-empty-head.png`, `home-empty-head-loading.png`).
+
+`tools/fake_printer.py --real-k2core` turns the fake into a Moonraker for a real k2core: run
+k2core (host build) with `moonraker.url` pointing at the fake's port and it connects as the
+agent; the screen's `server.extensions.request` calls are forwarded to it and its events come
+back as `notify_agent_event`, the way Moonraker's extensions component does. The fake answers
+k2core's own subscribe, query and `printer.gcode.script` (M104, G28, M84, fan and E moves move
+its numbers).
+See [BUILD.md](BUILD.md).
 
 ## Bench results (2026-10-16)
 
@@ -397,5 +575,14 @@ What to look at:
 - k2ctl's real CFS box/slot ids against the picker's `POST /api/cfs/{box}/{slot}/material`.
 - k2core's real error text when it isn't connected (the fallback matches "not found" plus
   "agent"/"method", or JSON-RPC -32601).
+- Heat & unclog (2026-10-17): every k2core_unclog method against the real printer, the sensor
+  state during a pull out, whether the routine panel reads well at arm's length.
+- Heat & unclog fix (2026-10-18): that the screen's taps now arrive (the k2core log has an
+  `unclog call` line for each, k2screen's log a `k2screen: unclog` line), the slipping stop on
+  a real stuck TPU, Unlock head (M84) hot and cold, the guide's animations and frame rate on
+  the A7, and the tap latch in `hal_fbdev.c` (a whole tap between two reads).
+- Empty toolhead (2026-10-18): "Load T1A and resume" after a real empty-head pause (fault 9010),
+  the load while paused and the resume; a file start right after k2screen starts goes to
+  k2core (the k2core log shows the prep).
 - Tap sounds: not done. The stock screen asks master-server for a beep; k2core has `k2core_beep`,
   not wired in yet.

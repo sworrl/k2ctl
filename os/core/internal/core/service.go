@@ -20,13 +20,16 @@ import (
 	"github.com/sworrl/k2ctl/os/core/internal/config"
 	"github.com/sworrl/k2ctl/os/core/internal/devsock"
 	"github.com/sworrl/k2ctl/os/core/internal/faults"
+	"github.com/sworrl/k2ctl/os/core/internal/feedwatch"
 	"github.com/sworrl/k2ctl/os/core/internal/gcodefile"
 	"github.com/sworrl/k2ctl/os/core/internal/light"
+	"github.com/sworrl/k2ctl/os/core/internal/materials"
 	"github.com/sworrl/k2ctl/os/core/internal/moon"
 	"github.com/sworrl/k2ctl/os/core/internal/prep"
 	"github.com/sworrl/k2ctl/os/core/internal/printer"
 	"github.com/sworrl/k2ctl/os/core/internal/safety"
 	"github.com/sworrl/k2ctl/os/core/internal/sysinfo"
+	"github.com/sworrl/k2ctl/os/core/internal/unclog"
 	"github.com/sworrl/k2ctl/os/core/internal/wifi"
 )
 
@@ -54,6 +57,8 @@ type Service struct {
 	devsock   *devsock.Server
 	light     *light.Fader
 	lightIdle *light.IdleOff
+	unclog    *unclog.Engine
+	feed      *feedwatch.Engine
 	httpc     *http.Client
 	// Exec runs helper programs (beep, reboot). Swapped in tests.
 	Exec wifi.Runner
@@ -81,9 +86,22 @@ type Service struct {
 	pendingMap map[string]string
 	confirms   map[string]*pendingConfirm
 	confirmSeq int
-	waits      []pauseWait
-	recent     map[string]time.Time
-	wifiCache  *wifi.Status
+	// flexFlagged: CFS bay -> flexible type already reported as fault 9009, so one report
+	// per spool, not one per status update.
+	flexFlagged map[string]string
+	waits       []pauseWait
+	recent      map[string]time.Time
+	wifiCache   *wifi.Status
+	// tuneHook replaces the unclog tune player in tests (guarded by mu).
+	tuneHook func(tune string)
+
+	// toolhead and CFS loads (headload.go)
+	headSlot     string    // slot k2core last loaded into the toolhead, "" unknown or empty
+	headSlotAt   time.Time // when it was set
+	opCapture    *[]string // Klipper error lines caught while a load or unload runs
+	gcodeLines   int64     // notify_gcode_response lines seen since start
+	emptyHead    EmptyHead
+	cfsVerifyMax time.Duration // how long a load/unload waits for the toolhead sensor
 }
 
 type PrepStatus struct {
@@ -147,6 +165,8 @@ func New(cfg *config.Config, l *log.Logger, version string, uds Klippy) *Service
 		StepsPerS: cfg.Light.StepsPerS, Gamma: cfg.Light.Gamma, Log: l.Printf,
 	}
 	s.lightIdle = &light.IdleOff{After: time.Duration(cfg.Light.IdleOffMin) * time.Minute}
+	s.unclog = s.newUnclog()
+	s.feed = s.newFeedwatch()
 	s.registerMethods()
 	return s
 }
@@ -169,6 +189,9 @@ func (s *Service) Run(ctx context.Context) error {
 	if s.cfg.DevSock.Enabled {
 		s.devsock = devsock.New(s.cfg, devBackend{s}, s.log)
 		s.devsock.SetIdentity(s.identity)
+		vctx, vcancel := context.WithTimeout(ctx, 3*time.Second)
+		s.devsock.SetModelVersion(s.sys.ModelVersion(vctx))
+		vcancel()
 		if err := s.devsock.Start(ctx); err != nil {
 			s.log.Printf("devsock: %v (compat server off)", err)
 		}
@@ -493,13 +516,14 @@ func (s *Service) addFault(r faults.Record) faults.Record {
 		s.log.Printf("send fault event: %v", err)
 	}
 	if s.cfg.Sound.OnFault {
-		go sysinfo.Beep(s.cfg.Sound, s.Exec, 0.5)
+		go s.playOrBeep(s.cfg.Sound.FaultTune, 0.5)
 	}
 	return r
 }
 
 // HandleGcodeLine looks for a Klipper fault in one gcode output line.
 func (s *Service) HandleGcodeLine(line string) {
+	s.noteGcodeLine(line)
 	raw, ok := faults.ParseLine(line)
 	if !ok {
 		return
@@ -546,13 +570,58 @@ func (s *Service) Tick() {
 	now := s.now()
 	sn := s.st.Snapshot()
 	s.trackJob(sn)
+	s.trackHead(sn)
 	busy := s.busy()
 	for _, a := range s.mon.Tick(now, sn, busy) {
 		s.doSafety(a, sn)
 	}
+	s.checkCFSMaterials(sn)
 	s.checkLightIdle(now, sn, busy)
+	s.checkUnclog(now, sn)
+	s.checkFeed(now, sn)
 	s.checkWaits(now, sn)
 	s.expireConfirms(now)
+}
+
+// checkCFSMaterials raises fault 9009 the moment a CFS bay reports flexible filament
+// (materials.go): the K2 CFS cannot feed it, and the first load attempt binds it in the hub.
+// Once per spool: the record repeats only after the bay changes to something else and back.
+func (s *Service) checkCFSMaterials(sn printer.Snapshot) {
+	view := cfs.FromSnapshot(sn)
+	if !view.Present {
+		return
+	}
+	if s.flexFlagged == nil {
+		s.flexFlagged = map[string]string{}
+	}
+	still := map[string]bool{}
+	for _, u := range view.Units {
+		if !u.Connected {
+			continue
+		}
+		for _, sl := range u.Slots {
+			if !sl.Loaded || !materials.Flexible(sl.MaterialType) {
+				continue
+			}
+			still[sl.Name] = true
+			if s.flexFlagged[sl.Name] == sl.MaterialType {
+				continue
+			}
+			s.flexFlagged[sl.Name] = sl.MaterialType
+			rec := faults.NewRecord(faults.CodeFlexInCFS, s.now())
+			rec.Message = fmt.Sprintf("CFS bay %s holds %s: the K2 CFS cannot feed flexible filament (it binds in the tubes and hub). Move the spool to the external spool holder.", sl.Name, sl.MaterialType)
+			rec.RawMsg = fmt.Sprintf("bay %s material_type %s code %s", sl.Name, sl.MaterialType, sl.MaterialCode)
+			rec.Values = []any{u.ID, sl.Slot}
+			rec.Printing = sn.PrintState() == "printing"
+			s.log.Printf("materials: %s", rec.Message)
+			s.addFault(rec)
+		}
+	}
+	for name := range s.flexFlagged {
+		if !still[name] {
+			delete(s.flexFlagged, name)
+		}
+	}
 }
 
 // checkLightIdle runs the chamber light's idle-off timer on the subscribed status. Idle means
@@ -591,6 +660,7 @@ func (s *Service) trackJob(sn printer.Snapshot) {
 	}
 	s.lastPS = ps
 	observe := false
+	emptyCheck := false
 	file := sn.Filename()
 	if ps == "printing" && prev != "paused" {
 		s.jobFile = file
@@ -600,6 +670,8 @@ func (s *Service) trackJob(sn printer.Snapshot) {
 		} else if prev != "" {
 			s.jobOwner = "moonraker"
 			observe = s.cfg.Print.Observe
+			// not started through k2core: no load_slot ran, check the toolhead now
+			emptyCheck = true
 		} else {
 			// k2core started mid-print: owner unknown, don't second-guess the job.
 			s.jobOwner = "moonraker"
@@ -608,14 +680,54 @@ func (s *Service) trackJob(sn printer.Snapshot) {
 	if ps == "standby" {
 		s.jobOwner = ""
 	}
+	recheck := ps == "printing" && prev == "paused" && s.emptyHead.Active && !s.cfsOp.Running
+	if !sn.Active() && s.emptyHead.Active {
+		s.log.Printf("empty head: print is %s, the load-and-resume offer for %s is withdrawn", ps, s.emptyHead.Slot)
+		s.emptyHead = EmptyHead{}
+	}
 	s.mu.Unlock()
+	if emptyCheck && file != "" {
+		go s.checkEmptyHead(file, false)
+	}
+	if recheck {
+		go s.checkEmptyHead(file, true)
+	}
+	if ps != prev && prev != "" {
+		s.log.Printf("job: %s -> %s", prev, ps)
+	}
 	if ps == "complete" && prev == "printing" && s.cfg.Sound.OnComplete {
-		go sysinfo.Beep(s.cfg.Sound, s.Exec, 0.3)
+		go s.playOrBeep(s.cfg.Sound.CompleteTune, 0.3)
+	}
+	if ps == "printing" && prev != "printing" && prev != "paused" && prev != "" && s.cfg.Sound.OnStart && s.cfg.Sound.StartTune != "" {
+		go s.playOrBeep(s.cfg.Sound.StartTune, 0)
 	}
 	if observe && file != "" {
 		go s.observe(file)
 	}
 	s.emit("print_state")
+}
+
+// playOrBeep plays a tune (a preset name, notes, or "random"), or beeps for beepSeconds
+// when there is no tune or it cannot play (beepSeconds 0: silence instead).
+func (s *Service) playOrBeep(tune string, beepSeconds float64) {
+	if tune != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		picked := sysinfo.Pick(tune)
+		if def, ok := sysinfo.Tunes()[strings.ToLower(picked)]; ok {
+			s.log.Printf("sound: playing %s (%s)", picked, def.Title)
+		} else {
+			s.log.Printf("sound: playing %q", tune)
+		}
+		if err := sysinfo.PlayTune(ctx, s.cfg.Sound, picked); err == nil {
+			return
+		} else {
+			s.log.Printf("sound: tune %q: %v", tune, err)
+		}
+	}
+	if beepSeconds > 0 {
+		sysinfo.Beep(s.cfg.Sound, s.Exec, beepSeconds)
+	}
 }
 
 func (s *Service) doSafety(a safety.Action, sn printer.Snapshot) {
@@ -776,7 +888,16 @@ func (s *Service) Status() map[string]any {
 	}
 	hook := s.hook
 	remote := s.mr.RemoteMethods()
+	cfsOpCopy.Offer = append([]string{}, s.cfsOp.Offer...)
+	cfsOpCopy.Lines = append([]string{}, s.cfsOp.Lines...)
+	empty := s.emptyHead
+	headSlot := s.headSlot
+	gcodeLines := s.gcodeLines
 	s.mu.Unlock()
+	var fil any
+	if det, ok := sn.FilamentDetected(); ok {
+		fil = det
+	}
 	slices.SortFunc(confirms, func(a, b map[string]any) int { return strings.Compare(a["id"].(string), b["id"].(string)) })
 	return map[string]any{
 		"version":        s.version,
@@ -786,11 +907,22 @@ func (s *Service) Status() map[string]any {
 		"moonraker": map[string]any{
 			"connected":      s.mr.Connected(),
 			"remote_methods": remote,
+			// notify_gcode_response lines k2core received; 0 for long means Moonraker does
+			// not send them to agents (QUESTIONS.md k2core 1) and only server.gcode_store is used
+			"gcode_responses": gcodeLines,
 		},
-		"job":    job,
-		"prep":   prepCopy,
-		"cfs_op": cfsOpCopy,
-		"cfs":    view,
+		// toolhead sensor (filament_detected; "enabled" reads false with the CFS on) and the
+		// slot k2core loaded into it, "" when it does not know
+		"toolhead": map[string]any{
+			"filament":       fil,
+			"sensor_enabled": sn.Get("filament_switch_sensor filament_sensor", "enabled"),
+			"slot":           headSlot,
+		},
+		"empty_head": empty,
+		"job":        job,
+		"prep":       prepCopy,
+		"cfs_op":     cfsOpCopy,
+		"cfs":        view,
 		"chamber": map[string]any{
 			"temp_c":       sn.Num("temperature_sensor chamber_temp", "temperature"),
 			"target_c":     sn.Num("heater_generic chamber_heater", "target"),
@@ -802,9 +934,12 @@ func (s *Service) Status() map[string]any {
 			"resume_supported": s.cfg.Safety.PowerLossResume,
 		},
 		"light":    s.lightStatus(sn),
+		"unclog":   s.unclogStatus(sn),
 		"confirms": confirms,
 		"wifi":     wifiSt,
 		"system":   s.sys.Short(),
+		// feed watchdog (feedwatch.go)
+		"feedwatch": s.feed.Status(s.now()),
 	}
 }
 
@@ -868,18 +1003,64 @@ func (s *Service) Light(level float64, ramp time.Duration) {
 // devBackend adapts the service to devsock.Backend.
 type devBackend struct{ s *Service }
 
-func (d devBackend) Snapshot() printer.Snapshot { return d.s.st.Snapshot() }
+func (d devBackend) Snapshot() printer.Snapshot {
+	sn := d.s.st.Snapshot()
+	d.s.mu.Lock()
+	prep := d.s.prepSt
+	now := d.s.now()
+	d.s.mu.Unlock()
+	if prep.Running {
+		elapsed := 0.0
+		if prep.Started != nil {
+			if dt := now.Sub(*prep.Started).Seconds(); dt > 0 {
+				elapsed = dt
+			}
+		}
+		sn["k2core_prep"] = map[string]any{
+			"running":  true,
+			"filename": prep.Filename,
+			"stage":    prep.Stage,
+			"elapsed":  elapsed,
+		}
+	}
+	return sn
+}
 func (d devBackend) Script(ctx context.Context, g string) error {
 	return d.s.mr.Script(ctx, g)
 }
 func (d devBackend) Moonraker(ctx context.Context, m string, p any, out any) error {
+	if m == "printer.print.cancel" && d.s.prepRunning() {
+		_, err := d.s.mPrintCancel(ctx, nil)
+		return err
+	}
 	return d.s.mr.Call(ctx, m, p, out)
 }
 func (d devBackend) ModifyMaterial(ctx context.Context, box int, slot byte, material, color string) error {
 	_, err := d.s.CFSSet(ctx, box, slot, material, color, true)
 	return err
 }
+func (d devBackend) CFSAction(ctx context.Context, box int, slot byte, action string) error {
+	switch action {
+	case "load", "unload":
+		_, err := d.s.startCFSOp(action, box, slot, false)
+		return err
+	case "refresh":
+		s := ""
+		if slot != 0 {
+			s = string(slot)
+		}
+		raw, _ := json.Marshal(cfsArgs{Box: &box, Slot: s, Action: "refresh"})
+		_, err := d.s.mCFSAction(ctx, raw)
+		return err
+	default:
+		return fmt.Errorf("unsupported CFS action %q", action)
+	}
+}
 func (d devBackend) Light(level float64, ramp time.Duration) { d.s.Light(level, ramp) }
 func (d devBackend) Confirm(action, from string, run func(ctx context.Context) error) error {
 	return d.s.Confirm(action, from, run)
+}
+func (d devBackend) StartPrint(ctx context.Context, filename string, slotMap map[string]string, from string) error {
+	d.s.log.Printf("print %s requested by %s", filename, from)
+	return d.s.startPrintFor(startArgs{Filename: filename, SlotMap: slotMap})
 }

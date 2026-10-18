@@ -47,8 +47,36 @@ type fakeMoonraker struct {
 	maxInflight int
 	scriptTimes []time.Time
 	identifies  int
-	replies     map[int64]chan map[string]any
-	nextID      int64
+	// onScript sees every printer.gcode.script before it is answered (lock not held).
+	onScript func(script string)
+	replies  map[int64]chan map[string]any
+	nextID   int64
+	// gstore is what server.gcode_store answers (respond adds to it).
+	gstore []map[string]any
+}
+
+// respond is a Klipper gcode response: kept for server.gcode_store and, with notify, sent as
+// notify_gcode_response.
+func (f *fakeMoonraker) respond(line string, notify bool) {
+	f.mu.Lock()
+	f.gstore = append(f.gstore, map[string]any{"message": line, "time": float64(time.Now().UnixNano()) / 1e9, "type": "response"})
+	f.mu.Unlock()
+	if notify {
+		f.notify("notify_gcode_response", []any{line})
+	}
+}
+
+// setOnScript swaps the script hook under the lock.
+func (f *fakeMoonraker) setOnScript(fn func(string)) {
+	f.mu.Lock()
+	f.onScript = fn
+	f.mu.Unlock()
+}
+
+func (f *fakeMoonraker) clearScripts() {
+	f.mu.Lock()
+	f.scripts = nil
+	f.mu.Unlock()
 }
 
 func newFakeMoonraker(t *testing.T, status map[string]any) *fakeMoonraker {
@@ -186,8 +214,14 @@ func (f *fakeMoonraker) serve(c *websocket.Conn) {
 			}
 		case "server.info":
 			result = map[string]any{"klippy_state": "ready", "moonraker_version": "fake"}
+		case "server.gcode_store":
+			result = map[string]any{"gcode_store": append([]map[string]any{}, f.gstore...)}
 		}
+		hook := f.onScript
 		f.mu.Unlock()
+		if hook != nil && method == "printer.gcode.script" {
+			hook(params["script"].(string))
+		}
 		if !hasID {
 			continue
 		}
@@ -530,7 +564,9 @@ func TestPrintStart(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") || steps < 10 {
 		t.Fatalf("scripts (%d light steps)\n got %v\nwant %v", steps, got, want)
 	}
-	if got := strings.Join(h.fk.callList(), ","); got != "pause_resume/cancel_continue_print,filament_conflict_check" {
+	// load_slot found filament in the head (not loaded by k2core: trusted), so no load and
+	// no filament_conflict_check (it always fails with a loaded head)
+	if got := strings.Join(h.fk.callList(), ","); got != "pause_resume/cancel_continue_print" {
 		t.Fatalf("klippy calls %s", got)
 	}
 	// Klipper starts the file: the job belongs to k2core, no observe checks.
@@ -573,7 +609,7 @@ func TestPrintStartBlockedAndFailure(t *testing.T) {
 	h.fk.mu.Lock()
 	h.fk.conflict = true
 	h.fk.mu.Unlock()
-	res = result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}}))
+	res = result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}, "skip": []string{"load_slot"}}))
 	if res["started"] != true {
 		t.Fatalf("%v", res)
 	}
@@ -682,6 +718,19 @@ func TestCFSActions(t *testing.T) {
 		r := h.fm.callAgent("k2core_cfs_set", bad)
 		if e, _ := r["error"].(map[string]any); e == nil || e["code"] != 400.0 {
 			t.Errorf("%v: want 400, got %v", bad, r)
+		}
+	}
+	// Unconnected CFS unit is refused with 409 instead of wedging Klipper's RS-485 bus.
+	for _, call := range []struct {
+		m string
+		a map[string]any
+	}{
+		{"k2core_cfs_action", map[string]any{"box": 2, "action": "refresh"}},
+		{"k2core_cfs_set", map[string]any{"box": 2, "slot": "A", "material": "006001"}},
+	} {
+		r := h.fm.callAgent(call.m, call.a)
+		if e, _ := r["error"].(map[string]any); e == nil || e["code"] != 409.0 {
+			t.Errorf("%s %v: want 409, got %v", call.m, call.a, r)
 		}
 	}
 	// Refused while printing.
@@ -919,14 +968,26 @@ func TestCFSLoadUnload(t *testing.T) {
 	if got := strings.Join(h.fm.scriptList(), "|"); got != want {
 		t.Fatalf("load\n got %s\nwant %s", got, want)
 	}
+	if st := h.svc.Status()["toolhead"].(map[string]any); st["slot"] != "T1A" {
+		t.Fatalf("toolhead after a verified load: %v", st)
+	}
 	h.fm.mu.Lock()
 	h.fm.scripts = nil
 	h.fm.mu.Unlock()
+	// the unload empties the toolhead sensor (it is only "done" when it does)
+	h.fm.setOnScript(func(sc string) {
+		if sc == "BOX_QUIT_MATERIAL" {
+			h.fm.setStatus("filament_switch_sensor filament_sensor", map[string]any{"filament_detected": false})
+		}
+	})
 	result(t, h.fm.callAgent("k2core_cfs_action", map[string]any{"action": "unload"}))
 	h.waitFor("unload done", func() bool { return cfsOpStage(h) == "done" && len(h.fm.scriptList()) == 1 })
 	if s := h.fm.scriptList(); s[0] != "BOX_QUIT_MATERIAL" {
 		t.Fatal(s)
 	}
+	h.fm.setOnScript(nil)
+	h.fm.setStatus("filament_switch_sensor filament_sensor", map[string]any{"filament_detected": true})
+	h.waitFor("sensor", func() bool { d, _ := h.svc.st.Snapshot().FilamentDetected(); return d })
 	h.fm.mu.Lock()
 	h.fm.scripts = nil
 	h.fm.mu.Unlock()
@@ -1044,7 +1105,7 @@ func TestPowerLossSkipAndEndpointTimeout(t *testing.T) {
 	h.fm.setStatus("print_stats", map[string]any{"state": "standby"})
 	h.waitFor("standby", func() bool { return h.svc.st.Snapshot().PrintState() == "standby" && !h.svc.busy() })
 	t0 := time.Now()
-	result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}}))
+	result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}, "skip": []string{"load_slot"}}))
 	h.waitFor("prep failed", func() bool {
 		return h.svc.Status()["prep"].(PrepStatus).Stage == "failed"
 	})
@@ -1059,7 +1120,7 @@ func TestPrepCancelCause(t *testing.T) {
 	h.fk.mu.Lock()
 	h.fk.hang = "filament_conflict_check"
 	h.fk.mu.Unlock()
-	result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}}))
+	result(t, h.fm.callAgent("k2core_print_start", map[string]any{"filename": "two.gcode", "slot_map": map[string]any{"T1": "T1C"}, "skip": []string{"load_slot"}}))
 	time.Sleep(300 * time.Millisecond)
 	result(t, h.fm.callAgent("k2core_print_cancel", map[string]any{}))
 	h.waitFor("aborted", func() bool { return h.svc.Status()["prep"].(PrepStatus).Stage == "aborted" })
@@ -1094,4 +1155,18 @@ func TestLightIdleOff(t *testing.T) {
 		s := h.fm.scriptList()
 		return len(s) > 1 && s[len(s)-1] == "SET_PIN PIN=LED VALUE=0.000"
 	})
+}
+
+// A CFS bay never takes flexible filament, by name or by a code the CFS reports as TPU; the
+// rack (box 0) does.
+func TestCFSSetRefusesFlexible(t *testing.T) {
+	h := newHarness(t, nil)
+	r := h.fm.callAgent("k2core_cfs_set", map[string]any{"box": 1, "slot": "a", "material": "TPU"})
+	if e, _ := r["error"].(map[string]any); e == nil || e["code"] != 409.0 || !strings.Contains(fmt.Sprint(e["message"]), "external spool holder") {
+		t.Fatalf("TPU in a bay must be refused with 409: %+v", r)
+	}
+	res := result(t, h.fm.callAgent("k2core_cfs_set", map[string]any{"box": 1, "slot": "a", "material": "PLA"}))
+	if res["ok"] != true {
+		t.Fatalf("PLA in a bay: %v", res)
+	}
 }

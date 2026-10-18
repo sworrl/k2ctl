@@ -111,6 +111,7 @@ func main() {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		go e.RunWatch(ctx)
+		go e.RunFeed(ctx)
 		srv := &http.Server{Addr: cfg.Listen, Handler: e.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			<-ctx.Done()
@@ -156,7 +157,7 @@ func main() {
 
 	case "snap":
 		fs := flag.NewFlagSet("snap", flag.ExitOnError)
-		source := fs.String("source", "auto", "auto, live or printer")
+		source := fs.String("source", "auto", "auto, http, live or printer")
 		_ = fs.Parse(args)
 		if fs.NArg() != 1 {
 			die("snap <out.jpg>")
@@ -173,7 +174,7 @@ func main() {
 		fs := flag.NewFlagSet("analyze", flag.ExitOnError)
 		chk := fs.String("check", "print", "print, first_layer, bed_clear or nozzle")
 		policy := fs.String("policy", "", "any or all (default from config)")
-		source := fs.String("source", "auto", "auto, live or printer")
+		source := fs.String("source", "auto", "auto, http, live or printer")
 		_ = fs.Parse(args)
 		e := local(dir, logger)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)

@@ -982,12 +982,13 @@ ensure_wifi() {
     if [ -n "$(pids_by_comm wpa_supplicant)" ]; then
         log "wpa_supplicant already running"
     else
-        run wpa_supplicant -B -i wlan0 -D nl80211 -c "$wconf" || warn "wpa_supplicant did not start"
+        # 1000>&- : do not pass procd's lock descriptor to the daemon, or it holds the lock forever
+        run wpa_supplicant -B -i wlan0 -D nl80211 -c "$wconf" 1000>&- || warn "wpa_supplicant did not start"
     fi
     if [ -n "$(pids_by_comm udhcpc wlan0)" ]; then
         log "udhcpc for wlan0 already running"
     else
-        run udhcpc -b -i wlan0 || warn "udhcpc did not start"
+        run udhcpc -b -i wlan0 1000>&- || warn "udhcpc did not start"
     fi
 }
 
@@ -1025,6 +1026,12 @@ do_install() {
         [ -d "$KLIB" ] || run mkdir -p "$KLIB"
         copy_file "$f" "$KLIB/${f##*/}" 644
     done
+    # k2screen's images (share/currency/..., share/brand/...): replaced as a whole
+    if [ -d "$src/share" ]; then
+        run rm -rf "$DIR/share"
+        run cp -R "$src/share" "$DIR/share"
+        log "+ installed $DIR/share"
+    fi
     [ -f "$src/VERSION" ] && copy_file "$src/VERSION" "$DIR/VERSION" 644
     if [ -f "$CONF" ]; then
         log "keeping existing $CONF"

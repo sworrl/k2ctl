@@ -9,8 +9,13 @@
 // Both are freed after the callback returns.
 typedef void (*moon_cb)(void *ud, const cJSON *result, const char *err);
 
-// JSON-RPC error code of the reply whose callback is running (0 on success, -1 no link).
+// JSON-RPC error code of the reply whose callback is running (0 on success, -1 no link,
+// MOON_TIMEOUT no answer in time).
 extern int moon_err_code;
+#define MOON_TIMEOUT (-2)
+// server.extensions.request calls fail with MOON_TIMEOUT after this long (default 45 s)
+extern uint32_t moon_agent_timeout_ms;
+void moon_sweep(void);                      // UI thread, a few times a second
 
 void moon_start(const char *hostport);
 // Sends a request. params is consumed (may be NULL). cb may be NULL.

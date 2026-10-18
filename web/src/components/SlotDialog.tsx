@@ -29,8 +29,8 @@ export default function SlotDialog({ box, slot, profiles, printing, onClose }:
       setMsg(`Slot ${slot.label} set to ${sel.vendor} ${sel.name}.`)
       setTimeout(onClose, 900)
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && e.body.cfs_incompatible) setRefused(String(e.body.reason || e.message))
-      else setMsg((e as Error).message)
+      if (e instanceof ApiError && e.status === 409 && e.body.cfs_incompatible && !e.body.hard) setRefused(String(e.body.reason || e.message))
+      else setMsg((e as Error).message)   // a hard refusal (flexible filament) has no "set anyway"
     } finally { setBusy(false) }
   }
   const cfsBay = box.type === 0

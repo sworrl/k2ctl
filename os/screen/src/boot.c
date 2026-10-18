@@ -26,6 +26,7 @@ int app_init(const char *conf_path, const char *moon, const char *k2ctl, bool of
         fprintf(stderr, "k2screen: no settings at %s, using defaults\n", conf_path);
     if (moon) copy_str(g_set.moonraker, sizeof g_set.moonraker, moon);
     if (k2ctl) copy_str(g_set.k2ctl, sizeof g_set.k2ctl, k2ctl);
+    loc_init();
 #ifdef __linux__
     // below Klipper: the UI and everything it starts run at nice 5 (threads inherit it),
     // the workers drop to nice 10 (uiq.c)

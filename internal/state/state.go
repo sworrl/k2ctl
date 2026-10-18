@@ -146,8 +146,147 @@ type Status struct {
 	// Sensors is the verbose view: every Klipper sensor-like object, raw.
 	Sensors map[string]map[string]any `json:"sensors"`
 	// Device is the last scalar state the Creality socket reported, raw.
-	Device    map[string]any `json:"device"`
-	UpdatedAt time.Time      `json:"updated_at"`
+	Device map[string]any `json:"device"`
+	// Stage is the one-line answer to "what is the printer doing right now", computed by the
+	// API layer (internal/stage) from everything below and Probe. The tray, the dashboard and
+	// anything else read it instead of each guessing from the raw fields.
+	Stage Stage `json:"stage"`
+	// Probe is the raw Klipper detail the stage is worked out from; not part of the API.
+	Probe     Probe     `json:"-"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Stage is what the printer is doing, in one machine key and one plain sentence.
+//
+// Group is the coarse kind (what an icon draws): offline, klipper, idle, busy, heating, cooling,
+// setup, printing, pausing, paused, resuming, cancelling, cancelled, complete, error, fault.
+// Key is the exact stage inside the group (heating_nozzle, probing_bed, cfs_load, ...), Text the
+// sentence ("Preheating nozzle 182/230 C"), Detail an optional second line.
+type Stage struct {
+	Key    string `json:"key"`
+	Group  string `json:"group"`
+	Text   string `json:"text"`
+	Detail string `json:"detail,omitempty"`
+	// Progress is 0..1 within this stage when it is known (heating: actual over target, a
+	// routine's own progress, the print's percent while printing), else -1.
+	Progress float64 `json:"progress"`
+	// Step and Steps count the steps of a multi-step stage (k2core prep, CFS load), 1-based.
+	Step  int `json:"step,omitempty"`
+	Steps int `json:"steps,omitempty"`
+	// Setup is true while a print job runs but has not reached its first layer (start gcode).
+	Setup bool `json:"setup"`
+	// Source names the signal that decided the stage: moonraker, klipper, k2core, temps, gcode,
+	// file, motion, k2ctl.
+	Source string    `json:"source"`
+	Since  time.Time `json:"since"`
+	// Overlays that can hold in any stage.
+	Fault      string  `json:"fault,omitempty"` // the newest active fault's message
+	Faults     int     `json:"faults"`          // active (unacknowledged) faults
+	Hot        bool    `json:"hot"`             // nozzle above 50 C while no job runs
+	NozzleC    float64 `json:"nozzle_c"`
+	Light      bool    `json:"light"`
+	LightOffS  int     `json:"light_off_s,omitempty"` // seconds to the k2core idle light-off, when a timer runs
+	Prompt     string  `json:"prompt,omitempty"`      // a k2core routine waits for the user
+	PromptWait bool    `json:"prompt_wait,omitempty"`
+}
+
+// Probe holds the Klipper and k2core detail the stage needs, written by the Moonraker client.
+// Slices in it are replaced wholesale, never changed in place, so a shallow copy is safe.
+type Probe struct {
+	Klippy       string // webhooks.state, or server/info klippy_state: ready, startup, shutdown, error, disconnected
+	KlippyMsg    string // webhooks.state_message
+	HomedAxes    string
+	Pos          [3]float64
+	HavePos      bool
+	PrintMessage string // print_stats.message
+	DisplayMsg   string // display_status.message (M117)
+	IdleState    string // idle_timeout.state: Idle, Ready, Printing (a macro or job runs)
+	SDActive     bool
+	FilePos      int64
+	FileSize     int64
+	GcodeStart   int64 // metadata gcode_start_byte, 0 when unknown
+	FirstLayer   int64 // byte offset of the first layer marker in the file, -1 unknown
+	SDLayer      int   // Creality virtual_sdcard.layer
+	SDLayers     int   // virtual_sdcard.layer_count
+	BedMeshing   bool  // virtual_sdcard.bed_mesh_calibate_state
+	BoxModes     []string
+	// Hint is the newest start-gcode step seen in Klipper's gcode responses (homing,
+	// z_calibration, nozzle_clean, nozzle_wipe, purge, bed_mesh, material_check, cfs_change,
+	// cooling_wait, cancelling, resuming), HintAt when it was seen, HintText the line.
+	Hint     string
+	HintAt   time.Time
+	HintText string
+	K2       K2Core
+}
+
+// K2Core is the part of k2core_status the stage reads (os/core/API.md).
+type K2Core struct {
+	Present bool
+	At      time.Time
+	Klippy  string
+	Prep    K2Prep
+	CFSOp   K2CFSOp
+	Faults  []K2Fault
+	Light   *float64
+	LightS  *int
+	Unclog  *K2Unclog
+}
+
+type K2Prep struct {
+	Running  bool         `json:"running"`
+	Filename string       `json:"filename"`
+	Stage    string       `json:"stage"`
+	Error    string       `json:"error"`
+	Steps    []K2PrepStep `json:"steps"`
+}
+
+type K2PrepStep struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+type K2CFSOp struct {
+	Running bool     `json:"running"`
+	Action  string   `json:"action"`
+	Slot    string   `json:"slot"`
+	Step    string   `json:"step"`
+	Stage   string   `json:"stage"`
+	Error   string   `json:"error"`
+	Steps   []string `json:"steps"`
+}
+
+type K2Fault struct {
+	ID       string `json:"id"`
+	Code     int    `json:"code"`
+	Source   string `json:"source"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Action   string `json:"action"`
+}
+
+// K2Unclog is k2core_status.unclog (heat and unclog, STATUS.md change request 2026-10-17).
+type K2Unclog struct {
+	Op struct {
+		State    string   `json:"state"` // idle, running, done, failed, cancelled
+		Kind     string   `json:"kind"`  // jog, move, home, heat, routine
+		Name     string   `json:"name"`
+		Material string   `json:"material"`
+		Step     string   `json:"step"`
+		Steps    []string `json:"steps"`
+		Progress float64  `json:"progress"`
+		Detail   string   `json:"detail"`
+		Error    string   `json:"error"`
+		Prompt   *struct {
+			Text    string   `json:"text"`
+			Buttons []string `json:"buttons"`
+			Waiting bool     `json:"waiting"`
+		} `json:"prompt"`
+	} `json:"op"`
+	Nozzle struct {
+		TempC   *float64 `json:"temp_c"`
+		TargetC float64  `json:"target_c"`
+	} `json:"nozzle"`
+	IdleOffS *int `json:"idle_off_s"`
 }
 
 // Sample is one point of temperature history: unix seconds plus, per key
@@ -181,6 +320,7 @@ func New() *Store {
 			Errors:  []string{},
 			Sensors: map[string]map[string]any{},
 			Device:  map[string]any{},
+			Probe:   Probe{FirstLayer: -1},
 		},
 		subs: map[chan struct{}]struct{}{},
 	}

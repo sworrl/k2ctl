@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/mp4"
 	"github.com/bluenviron/mediacommon/v2/pkg/formats/pmp4"
 
@@ -42,6 +43,9 @@ type Config struct {
 	KeepRaw      bool          // keep the .h264 work file after rendering
 	FrameTimeout time.Duration // wait this long for the next keyframe (default 3 s)
 	StaleKey     time.Duration // fallback: accept the last keyframe if younger (default 5 s)
+	// Width and Height are reported by Progress when no stored frame has an SPS to read
+	// them from (default 1280x720, the camera's format).
+	Width, Height int
 }
 
 // Status for /status and the Moonraker agent.
@@ -78,6 +82,11 @@ type Manager struct {
 	job     *job
 	last    *Result
 	render  bool
+
+	dimsMu   sync.Mutex // picture size read from a job's first stored frame, per job
+	dimsName string
+	dimsW    int
+	dimsH    int
 }
 
 type job struct {
@@ -117,6 +126,9 @@ func New(cfg Config, h *hub.Hub) (*Manager, error) {
 	}
 	if cfg.StaleKey <= 0 {
 		cfg.StaleKey = 5 * time.Second
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 {
+		cfg.Width, cfg.Height = 1280, 720
 	}
 	m := &Manager{cfg: cfg, hub: h}
 	if err := os.MkdirAll(cfg.WorkDir, 0o755); err != nil {
@@ -329,6 +341,9 @@ func (m *Manager) Frame(ctx context.Context, trigger string) error {
 	if f.Seq == j.lastSeq && f.Gen == j.lastGen {
 		return nil // same keyframe as the last call (layers faster than the GOP)
 	}
+	// Order matters: the frame bytes go to the work file (and to disk) before the index
+	// record that points at them. Readers of the files while the job runs (ReadFrame,
+	// /timelapse/frame) rely on it: every whole index record is a frame they can read.
 	data := f.AnnexB()
 	if _, err := j.raw.Write(data); err != nil {
 		m.missed(j)
@@ -598,3 +613,185 @@ func (m *Manager) Files() []File {
 
 // Dir returns the output directory.
 func (m *Manager) Dir() string { return m.cfg.Dir }
+
+// WorkDir returns the directory holding the in-progress frame files.
+func (m *Manager) WorkDir() string { return m.cfg.WorkDir }
+
+// --- frames of the print in progress ---
+//
+// Other programs can fetch the timelapse "so far" (k2screen's progress view, k2eye,
+// anything that wants a per-layer picture) without waiting for the MP4. The frames are
+// the stored keyframes themselves: each is a self-contained Annex-B access unit (SPS, PPS,
+// IDR) that any decoder turns into a picture. Reading is safe while the recorder appends
+// because Frame writes a frame's bytes before its index record (see there): the reader
+// takes the index length at call time, rounds down to whole records, and every record it
+// sees points at bytes already in the work file.
+
+// ErrNoSuchFrame means the requested frame index is past the end of the recording.
+var ErrNoSuchFrame = errors.New("no such frame")
+
+// Current describes the job whose frames ReadFrame serves: the live job, or when none is
+// running, the newest set of work files still on disk (a job being rendered, or kept raw
+// frames). Name is "" and Frames 0 when there is nothing.
+type Current struct {
+	Name   string
+	Active bool
+	Frames int // whole index records on disk right now
+	Width  int // picture size from the first stored frame's SPS, else Config.Width/Height
+	Height int
+}
+
+// Progress is the state of the recording in progress (or the last one left on disk).
+type Progress struct {
+	Current
+	Missed    int
+	Started   time.Time // zero when no job is live
+	LastFrame time.Time // from the recorder when live, else the index file's mtime
+}
+
+// StoredFrame is one recorded keyframe.
+type StoredFrame struct {
+	Name  string
+	Index int // 0-based
+	Count int // frames on disk when it was read
+	Data  []byte
+}
+
+// Current reports the job whose frames are readable now and how many there are.
+func (m *Manager) Current() Current {
+	m.mu.Lock()
+	j := m.job
+	m.mu.Unlock()
+	var c Current
+	if j != nil {
+		c.Name, c.Active = j.Name, true
+	} else {
+		c.Name = m.newestWorkJob()
+	}
+	if c.Name != "" {
+		c.Frames, _ = m.frameCount(c.Name)
+	}
+	c.Width, c.Height = m.dims(c.Name, c.Frames)
+	return c
+}
+
+// Progress is Current plus the recorder's counters and times.
+func (m *Manager) Progress() Progress {
+	p := Progress{Current: m.Current()}
+	m.mu.Lock()
+	j := m.job
+	if j != nil && j.Name == p.Name {
+		p.Missed, p.Started, p.LastFrame = j.Missed, j.Started, j.LastFrame
+	}
+	m.mu.Unlock()
+	if !p.Active && p.Frames > 0 {
+		if fi, err := os.Stat(m.idxPath(p.Name)); err == nil {
+			p.LastFrame = fi.ModTime()
+		}
+	}
+	return p
+}
+
+// ReadFrame returns stored keyframe n (0-based; n < 0 means the newest) of job name as
+// Annex-B bytes with its SPS/PPS. ErrNoSuchFrame when n is past the end or nothing is
+// recorded. Safe to call while the recorder appends.
+func (m *Manager) ReadFrame(name string, n int) (*StoredFrame, error) {
+	if name == "" || name != filepath.Base(name) {
+		return nil, ErrNoSuchFrame
+	}
+	idx, err := os.Open(m.idxPath(name))
+	if err != nil {
+		return nil, ErrNoSuchFrame
+	}
+	defer idx.Close()
+	count, err := countRecords(idx)
+	if err != nil {
+		return nil, err
+	}
+	if n < 0 {
+		n = count - 1
+	}
+	if n < 0 || n >= count {
+		return nil, fmt.Errorf("%w: %d of %d", ErrNoSuchFrame, n, count)
+	}
+	var rec [idxRecord]byte
+	if _, err := idx.ReadAt(rec[:], int64(n)*idxRecord); err != nil {
+		return nil, err
+	}
+	e := idxEntry{off: int64(binary.LittleEndian.Uint64(rec[0:8])), size: binary.LittleEndian.Uint32(rec[8:12])}
+	if e.size == 0 || e.size > 16<<20 {
+		return nil, fmt.Errorf("frame %d: bad index record (size %d)", n, e.size)
+	}
+	raw, err := os.Open(m.rawPath(name))
+	if err != nil {
+		return nil, err
+	}
+	defer raw.Close()
+	buf := make([]byte, e.size)
+	if _, err := raw.ReadAt(buf, e.off); err != nil {
+		return nil, fmt.Errorf("frame %d: %w", n, err)
+	}
+	return &StoredFrame{Name: name, Index: n, Count: count, Data: buf}, nil
+}
+
+// frameCount is the number of whole index records on disk for name.
+func (m *Manager) frameCount(name string) (int, error) {
+	fi, err := os.Stat(m.idxPath(name))
+	if err != nil {
+		return 0, err
+	}
+	return int(fi.Size() / idxRecord), nil
+}
+
+func countRecords(idx *os.File) (int, error) {
+	fi, err := idx.Stat()
+	if err != nil {
+		return 0, err
+	}
+	return int(fi.Size() / idxRecord), nil
+}
+
+// newestWorkJob returns the job name of the most recently written index file in the
+// work directory, "" if there is none.
+func (m *Manager) newestWorkJob() string {
+	ents, _ := os.ReadDir(m.cfg.WorkDir)
+	var name string
+	var newest time.Time
+	for _, e := range ents {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".idx") {
+			continue
+		}
+		fi, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if name == "" || fi.ModTime().After(newest) {
+			name, newest = strings.TrimSuffix(e.Name(), ".idx"), fi.ModTime()
+		}
+	}
+	return name
+}
+
+// dims returns the picture size of job name, read once from the SPS of its first stored
+// frame; Config.Width/Height when there is no frame or no SPS to parse.
+func (m *Manager) dims(name string, frames int) (int, int) {
+	if name == "" || frames == 0 {
+		return m.cfg.Width, m.cfg.Height
+	}
+	m.dimsMu.Lock()
+	defer m.dimsMu.Unlock()
+	if m.dimsName == name {
+		return m.dimsW, m.dimsH
+	}
+	w, h := m.cfg.Width, m.cfg.Height
+	if f, err := m.ReadFrame(name, 0); err == nil {
+		if sps, _ := h264x.ParamSets(h264x.SplitAnnexB(f.Data)); sps != nil {
+			var s h264.SPS
+			if err := s.Unmarshal(sps); err == nil && s.Width() > 0 && s.Height() > 0 {
+				w, h = s.Width(), s.Height()
+			}
+		}
+	}
+	m.dimsName, m.dimsW, m.dimsH = name, w, h
+	return w, h
+}

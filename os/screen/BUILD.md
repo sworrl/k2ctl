@@ -79,6 +79,61 @@ tools/           sample gcode generator, fake Moonraker + k2ctl + k2cam feed (K2
 shots/           screenshots from make shots
 ```
 
+## Heat & unclog (change request "heat and unclog", 2026-10-17)
+
+`src/scr_nozzle.c` (new screen, `SCR_NOZZLE`, no nav button: `SCR_NAV_COUNT` is the nav bar),
+`k2core.c` (`k2core_status.unclog` into `printer_t.uc_*`, `k2core_unclog()`), the status bar's
+"Nozzle hot" chip and the prompt wake in `ui.c`, the home quick button "Unclog" (in place of
+Fans, which stays in the nav bar), a "Heat & unclog" button on Move, layout rows `nozzle.*`.
+`tools/fake_printer.py --idle` simulates the nozzle (heats ~12 C/s, cools 3 C/s, 8 with the
+fan), homing, jogs and the routines with their prompts; `k2screen-sim --case unclog [--extra]`
+drives it (5 checks, 0 problems). Built 2026-10-17: `build/arm/k2screen` 1,126,224 bytes, no
+warnings in `src/`; the walk, `--case sleep` (16/16) and `--case done` still pass. Built, not
+yet tested on the printer.
+
+## Heat & unclog fix, slipping, Unlock head, hand guide (2026-10-18)
+
+After the first use on the printer (STATUS.md 2026-10-18: the owner's taps never reached
+k2core). Changed: `scr_nozzle.c` (jogs greyed from the live temperature, not k2core's stale
+`can_extrude`; every greyed button gated with `btn_gate` so a tap says why; errors in the
+extruder card's note; Unlock head, Hand guide; the routine panel's step animation and the
+slipping offer), `k2core.c` (one log line per unclog call, `k2core_unclog_cb`, `op.slipping` /
+`op.offer` / `unlock_warn_c`, `k2core_seen` only cleared for "no agent" or no link), `moon.c`
+(45 s timeout for `server.extensions.request`, `moon_sweep`), `hal_fbdev.c` (a whole tap
+between two touch reads is kept), `theme.c` (`btn_gate`), `ui.c` (`ui_toast_quiet`, toast
+pointer cleared when the toast is deleted), `scr_move.c` (Unlock head in place of Motors off),
+`fx.c` (a coin animation no longer outlives its ring: it crashed the walk on the rotation
+rebuild, seen before this change too), new `uca.c` (drawn step animations) and `guide.c` (the
+hand-clearing guide). `tools/fake_printer.py`: `fake_calls`, `fake_set` (slip, fail_next,
+hang_next, filament), Unlock head, `--real-k2core` (Moonraker-style relay to a real k2core).
+
+Tests: `--case unclog` 44 checks (every button tapped, the call checked at the fake k2core),
+`--case guide` 17 checks, both 0 problems; `--case guide` also against the real k2core through
+`--real-k2core` (17/17); the walk, `--case sleep` and `--case done` 0 problems. Built
+2026-10-18: `build/arm/k2screen` 1,151,464 bytes, no warnings in `src/`. Built, not yet tested
+on the printer.
+
+## CFS print start: empty-toolhead pause, start and stop through k2core (2026-10-18)
+
+`k2core.c`: `k2core_print_start` goes to k2core whenever Moonraker is up and `use_k2core` is
+on, also before k2core's first status answer; it falls back to `printer.print.start` only when
+Moonraker says there is no k2core agent (before, a start in the first seconds, or after a slow
+status reply, went straight to `printer.print.start` and skipped k2core's CFS map and load).
+`k2core_print_cancel` (Stop on home: a prep or the print), `k2core_print_load_resume`,
+`empty_head` and `cfs_op.offer` parsed. `scr_home.c`: with `empty_head` active and the print
+paused, the play button reads "Load T1A / and resume" and calls `k2core_print_load_resume`
+("Loading T1A" while it runs). The fault dialog of fault 9010 has "Load T1A and resume" in
+place of Clear. `tools/fake_printer.py --emptyhead`, `k2screen-sim --case emptyhead` (also in
+`tools/run_shots.py`).
+
+Tests: `--case emptyhead` 5 checks, 0 problems (home label, the tap calls
+`k2core_print_load_resume {"slot":"T1A","clear_error":true}`, the offer goes after the resume,
+Stop calls `k2core_print_cancel`, a start before `k2core_seen` calls `k2core_print_start`); the
+walk, `--case sleep`, `--case done`, `--case unclog`, `--case guide` 0 problems (`--case sleep`
+"a finished print wakes the panel" and `--case unclog` pull-out failed once each under load and
+passed on the rerun: timing, unrelated). Built 2026-10-18: `build/arm/k2screen` 1,154,392
+bytes, no warnings in `src/`. Built, not yet tested on the printer.
+
 ## Note on LVGL's lodepng
 
 LVGL 9.2 patches its bundled lodepng: `lodepng_decode32()` returns an `lv_draw_buf_t *` (RGBA

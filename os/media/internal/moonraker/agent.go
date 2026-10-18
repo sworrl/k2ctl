@@ -203,7 +203,11 @@ func (a *Agent) session(ctx context.Context) error {
 func (a *Agent) subscribeLoop(ctx context.Context) {
 	for ctx.Err() == nil {
 		res, err := a.call(ctx, "printer.objects.subscribe", map[string]any{
-			"objects": map[string]any{"print_stats": []string{"state", "filename", "info"}, "webhooks": []string{"state"}},
+			// virtual_sdcard.layer is Creality's own layer counter: Creality Print files never
+			// set print_stats.info.current_layer (no SET_PRINT_STATS_INFO), so without it a
+			// whole print went by with no frames (2026-10-17).
+			"objects": map[string]any{"print_stats": []string{"state", "filename", "info"}, "webhooks": []string{"state"},
+				"virtual_sdcard": []string{"layer"}},
 		})
 		if err == nil {
 			var r struct {
@@ -494,12 +498,23 @@ func (a *Agent) applyStatus(st map[string]json.RawMessage, initial bool) {
 			a.setKlippy(w.State)
 		}
 	}
+	// Creality's Klipper counts layers itself in virtual_sdcard.layer; it arrives in the
+	// same notification or on its own.
+	var sdLayer *int
+	if vs, ok := st["virtual_sdcard"]; ok {
+		var v struct {
+			Layer *int `json:"layer"`
+		}
+		if json.Unmarshal(vs, &v) == nil && v.Layer != nil {
+			sdLayer = v.Layer
+		}
+	}
 	raw, ok := st["print_stats"]
-	if !ok {
+	if !ok && sdLayer == nil {
 		return
 	}
 	var ps printStats
-	if json.Unmarshal(raw, &ps) != nil {
+	if ok && json.Unmarshal(raw, &ps) != nil {
 		return
 	}
 	a.mu.Lock()
@@ -512,9 +527,12 @@ func (a *Agent) applyStatus(st map[string]json.RawMessage, initial bool) {
 		a.st.Filename = *ps.Filename
 	}
 	layerChanged := false
-	if ps.Info != nil && ps.Info.CurrentLayer != nil {
+	if ps.Info != nil && ps.Info.CurrentLayer != nil && *ps.Info.CurrentLayer > 0 {
 		layerChanged = *ps.Info.CurrentLayer != prevLayer
 		a.st.Layer = *ps.Info.CurrentLayer
+	} else if sdLayer != nil && *sdLayer > 0 {
+		layerChanged = *sdLayer != prevLayer
+		a.st.Layer = *sdLayer
 	}
 	cur := a.st.PrintState
 	file := a.st.Filename

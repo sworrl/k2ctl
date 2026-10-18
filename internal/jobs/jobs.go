@@ -839,7 +839,7 @@ type Estimate struct {
 	Grams      float64    `json:"g"`
 	FilCost    float64    `json:"filament_cost"`
 	SlicerS    float64    `json:"slicer_s"`
-	TotalS     float64    `json:"total_s"`    // slicer time scaled by TimeFactor
+	TotalS     float64    `json:"total_s"`     // slicer time scaled by TimeFactor
 	TimeFactor float64    `json:"time_factor"` // median actual/slicer time of past completed jobs
 	FactorJobs int        `json:"factor_jobs"` // how many jobs the factor came from
 	KWh        float64    `json:"kwh"`

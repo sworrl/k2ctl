@@ -89,6 +89,43 @@ static void poll_version(void)
     http_free(&r);
 }
 
+// The running job's cost so far: the ledger's newest in_progress entry for the file the
+// printer is on. Two samples give the rate, which the home card uses to keep the figure
+// (and the coins) moving between polls.
+static void poll_job_cost(void)
+{
+    char file[256];
+    printer_t *p = state_lock();
+    copy_str(file, sizeof file, p->filename);
+    bool busy = !strcmp(p->pstate, "printing") || !strcmp(p->pstate, "paused");
+    state_unlock();
+    if (!file[0] || !busy) return;
+    http_resp_t r;
+    http_request(host, "GET", "/api/jobs", NULL, NULL, 0, NULL, 4 << 20, &r);
+    cJSON *j = r.status == 200 ? cJSON_Parse(r.body) : NULL;
+    const cJSON *best = NULL, *job;
+    cJSON_ArrayForEach(job, cJSON_GetObjectItemCaseSensitive(j, "jobs")) {
+        if (strcmp(jstr(job, "status", ""), "in_progress") || strcmp(jstr(job, "file", ""), file)) continue;
+        if (!best || jnum(job, "start", 0) > jnum(best, "start", 0)) best = job;
+    }
+    if (best) {
+        double cost = jnum(best, "cost", 0);
+        uint32_t now = now_ms();
+        p = state_lock();
+        copy_str(p->currency, sizeof p->currency, jstr(cJSON_GetObjectItemCaseSensitive(j, "settings"), "currency", "$"));
+        bool same = !strcmp(p->job_cost_file, file) && p->job_cost_at;
+        double dt = same ? (double)(now - p->job_cost_at) / 1000.0 : 0;
+        if (same && dt > 1 && cost >= p->job_cost) p->job_cost_rate = (float)((cost - p->job_cost) / dt);
+        else if (!same) p->job_cost_rate = (float)(jnum(best, "total_s", 0) > 60 ? cost / jnum(best, "total_s", 0) : 0);
+        p->job_cost = (float)cost;
+        p->job_cost_at = now;
+        copy_str(p->job_cost_file, sizeof p->job_cost_file, file);
+        state_unlock();
+    }
+    cJSON_Delete(j);
+    http_free(&r);
+}
+
 static void *poll_main(void *u)
 {
     (void)u;
@@ -105,6 +142,7 @@ static void *poll_main(void *u)
         }
         cJSON_Delete(j);
         http_free(&r);
+        if (j && n % 5 == 0) poll_job_cost();                // every 10 s while a job runs
         sleep(2);
     }
     return NULL;

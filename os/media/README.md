@@ -26,12 +26,12 @@ and from what: [BUILD.md](BUILD.md).
 | Need (camera-ai.md) | k2cam | Tested |
 |---|---|---|
 | LAN WebRTC, same endpoint (section 4) | `POST /call/webrtc_local` on 8000, body base64 of `{"type":"offer","sdp":...}`, reply base64 of `{"type":"answer","sdp":...}`, `text/plain`, CORS `*`. One round trip, all candidates in the answer. Raw JSON bodies get raw JSON back. | pion client end to end |
-| Accept browser and non-browser offers (bug 5) | Standard offers from pion, aiortc, browsers. Offers whose candidates are all unresolvable `.local` names connect anyway: our answer has real addresses and we learn the browser's from its checks. Sparse offers (no fmtp, no `a=mid`) get RFC 6184 defaults filled in. No rewriting needed on the client. | `.local`-only offer, fmtp-less offer |
+| Accept browser and non-browser offers (bug 5) | Standard offers from pion, aiortc, browsers. Offers whose candidates are all unresolvable `.local` names connect anyway: our answer has real addresses and we learn the browser's from its checks. Sparse offers (no fmtp, no `a=mid`) get RFC 6184 defaults filled in, and offers where Creality Print 7.3 stripped non-H.264 `a=rtpmap:` lines without cleaning the `m=video` payload type list have their orphaned payload types removed before pion parses them. No rewriting needed on the client. | `.local`-only offer, fmtp-less offer, Creality Print stripped-rtpmap offer |
 | Free every session (bug 2) | Closed on DTLS close, ICE failure (5 s disconnected + 10 s), no connection within 15 s, WHEP DELETE, or eviction. At the session limit (8) the oldest never-connected session is evicted; if all are live viewers the new one gets 503. | 30 connect/disconnect cycles + 10 offers that never connect: sessions 0, file descriptors and goroutines back to baseline |
 | Honest profile (bug 3) | Answers `profile-level-id=4d001f` (Main) when the offer lists Main (Chrome, pion). Offers with only Baseline/High get their own profile echoed; every common decoder plays the Main stream. | answer check |
 | RTSP | `rtsp://<printer>:8554/live` (any path), TCP or UDP (8556/8557), SPS/PPS in the SDP. | gortsplib client, ffmpeg TCP and UDP |
 | Snapshot | See [Stills](#stills). | ffmpeg path and no-ffmpeg path |
-| Timelapse (section 7, bug 6) | Keyframes only, one per layer, MP4 at the end. See [Timelapse](#timelapse). | MP4 parsed back, every sample an IDR; crash/resume; Moonraker agent flow |
+| Timelapse (section 7, bug 6) | Keyframes only, one per layer, MP4 at the end. See [Timelapse](#timelapse). The frames stored so far can be fetched mid-print as JPEGs ([Timelapse so far](#timelapse-so-far)). | MP4 parsed back, every sample an IDR; crash/resume; Moonraker agent flow; frames read while the recorder appends |
 | Supervisor (section 3, bug 1) | Waits for the camera node, restarts on unplug, error or 5 s without frames. A driver stuck in an ioctl for 30 s makes k2cam exit so procd starts a clean process. | file-source restart; V4L2 path needs the printer |
 | Touchscreen feed | `/screen/frame` and `/screen/stream`: scaled BGRA via the printer's ffmpeg, local only, 1 fps keyframes by default (about 11 % of a core, measured), opt-in capped `smooth`, decoder runs only while read. See [Screen feed](#screen-feed). | ffmpeg on the dev machine: size, letterbox, 15 fps smooth, 1 fps key, cap fallback, decoder exit |
 | Status | `GET /status`: camera state and formats, measured fps, stream counters, WebRTC sessions, RTSP readers, timelapse, Moonraker link, open file descriptors. | |
@@ -50,6 +50,8 @@ and from what: [BUILD.md](BUILD.md).
 | GET | `/timelapse` | Job state, last result, finished files |
 | POST | `/timelapse/start?name=`, `/timelapse/frame`, `/timelapse/finish`, `/timelapse/cancel` | Manual control |
 | GET | `/timelapse/files/<name>.mp4` | Download (range requests work) |
+| GET | `/timelapse/frames` | The print in progress: how many frames are stored so far (JSON). See [Timelapse so far](#timelapse-so-far) |
+| GET | `/timelapse/frame/<n>.jpg[?w=]`, `/timelapse/frame/latest.jpg` | Stored frame `n` (0-based) as JPEG via the printer's ffmpeg, optionally scaled to `w` wide; 8-entry cache, one decode at a time, 429 over 2 decodes/s, 501 without ffmpeg |
 | GET | `/screen/frame?w=&h=[&mode=]` | One decoded frame as raw BGRA for the touchscreen, 127.0.0.1 only. See [Screen feed](#screen-feed) |
 | GET | `/screen/stream?w=&h=&fps=[&mode=]` | Framed BGRA stream for the touchscreen, 127.0.0.1 only |
 
@@ -133,6 +135,55 @@ and served by k2cam (`/timelapse`, `/timelapse/files/...`). Pointing `timelapse_
 inside a Moonraker root makes them show in Fluidd's file manager too.
 
 The agent never sends gcode and never moves or heats anything.
+
+### Timelapse so far
+
+Other programs (k2screen's progress view, k2eye, a dashboard) can look at the timelapse while
+the print is still running, without waiting for the MP4. The work file already holds one
+self-contained keyframe per layer (SPS + PPS + IDR), so k2cam serves those frames one at a time:
+
+- `GET /timelapse/frames` answers
+
+  ```json
+  {"active": true, "name": "Benchy_20261017-091500", "frames": 212, "missed": 0,
+   "started": "2026-10-17T13:15:00Z", "last_frame": "2026-10-17T14:02:31Z",
+   "width": 1280, "height": 720}
+  ```
+
+  `active` is the live recorder; with no job running it reports the newest set of work files
+  still on disk (a job being rendered, or `timelapse_keep_raw` frames), with `started` empty
+  and `last_frame` the index file's mtime, else `name` empty and `frames` 0. Finished jobs
+  delete their work files, so after the render this goes back to 0. `width`/`height` are read
+  from the SPS of the first stored frame (cached per job); with no frame yet they are the
+  configured camera size (`width`/`height`, default 1280x720).
+- `GET /timelapse/frame/<n>.jpg` returns stored frame `n` (0-based) as `image/jpeg`;
+  `/timelapse/frame/latest.jpg` is the newest. `?w=320` scales to that width (16 to 1280,
+  height follows; a `w` at or above the picture width means the full frame, nothing is ever
+  upscaled). Headers: `X-Frame-Index`, `X-Frame-Count` (frames on disk at that moment),
+  `X-Frame-Job`. `latest` is `Cache-Control: no-store`; a numbered frame never changes within
+  a job, so it gets `max-age=86400` plus an `ETag` of `"<job>/<n>/<w>"` (honoured for
+  `If-None-Match`); a client that caches across prints should key on `X-Frame-Job` or the
+  ETag, since `/frame/3.jpg` means a new picture once the next print starts. Status codes: 404
+  past the end or with nothing recorded (body says `frames`), 400 for a bad `n` or `w`, 501
+  with no usable ffmpeg (same rule as `/snapshot.jpg`), 503 if the decode fails, 429 with
+  `Retry-After: 1` over the decode budget. Same client allow-list and token as everything
+  else on 8000.
+
+Cost: the picture is decoded by the printer's `/usr/bin/ffmpeg` exactly like `/snapshot.jpg`
+(the stored bytes go to stdin, `-vf scale=<w>:-2` when `w` is given), about 100 ms of one
+Cortex-A7 core per keyframe, so k2cam keeps the last 8 decoded JPEGs (by job, frame and width),
+runs one decode at a time (shared with the snapshot's own decoder), and refuses with 429 when
+more than 2 decodes are asked for within a second; cache hits are free and don't count. Video is
+never re-encoded. A viewer paging through a print should therefore walk frames at 1 to 2 a
+second, or fetch `latest` on a timer; a client that wants every frame at once should wait for
+`/timelapse/files/<name>.mp4`.
+
+Reading while recording is safe by construction: the recorder appends a frame's bytes to the
+`.h264` and syncs before it appends the 12-byte index record (`timelapse.go`, `Frame`), and the
+reader takes the index length at request time rounded down to whole records, so every frame it
+can name is fully on disk. There is no `.bgra` variant of these frames: the screen feed's BGRA
+decoder is a long-lived ffmpeg fed from the live stream, not a per-frame decode, so k2screen
+should fetch the `.jpg` and decode it itself.
 
 ## Screen feed
 

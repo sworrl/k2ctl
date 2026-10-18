@@ -1,5 +1,5 @@
 # k2core build. Go 1.23, no cgo. See BUILD.md.
-GO ?= /Users/reaver/.local/opt/go/bin/go
+GO ?= $(shell command -v go 2>/dev/null || echo $(HOME)/.local/opt/go/bin/go)
 GOENV = GOTOOLCHAIN=local GOPATH=$(HOME)/.cache/k2os-go
 VERSION ?= 0.1.0
 LDFLAGS = -s -w -X main.version=$(VERSION)

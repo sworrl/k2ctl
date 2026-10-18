@@ -11,8 +11,8 @@ func TestDefaultsValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Default()
-	if !d.DevSock.Enabled || !d.DevSock.LANOnly || !d.DevSock.RequireConfirm || d.DevSock.ExposeIdentity {
-		t.Error("device socket: on by default, LAN only, confirms on, identity hidden")
+	if !d.DevSock.Enabled || !d.DevSock.LANOnly || !d.DevSock.RequireConfirm || !d.DevSock.ExposeIdentity {
+		t.Error("device socket: on by default, LAN only, confirms on, identity exposed on the LAN")
 	}
 	if !d.CFS.LoadUnloadEnabled || d.CFS.StepTimeoutS != 300 {
 		t.Error("cfs load/unload defaults")

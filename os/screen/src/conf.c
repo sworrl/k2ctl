@@ -33,9 +33,14 @@ void conf_defaults(settings_t *s)
     copy_str(s->cam_mode, sizeof s->cam_mode, "key");
     s->fx_level = 2;
     s->ambient_s = 60;
+    copy_str(s->locale, sizeof s->locale, "auto");
+    copy_str(s->currency, sizeof s->currency, "auto");
+    s->clock_seconds = 1;
+    copy_str(s->assets, sizeof s->assets, "/mnt/UDISK/openk2/share");
 #ifdef K2_SIM
-    // the desktop has no panel helpers
+    // the desktop has no panel helpers; assets come from the source tree
     s->brightness_cmd[0] = s->screen_on_cmd[0] = s->screen_off_cmd[0] = 0;
+    copy_str(s->assets, sizeof s->assets, "assets");
 #endif
 }
 
@@ -50,6 +55,8 @@ static const kdef_t keys[] = {
     I(brightness), I(sleep_min), I(view_top), I(nozzle_max), I(bed_max), I(use_k2core),
     S(brightness_cmd), S(screen_on_cmd), S(screen_off_cmd), S(revert_cmd), S(k2ctl_https),
     S(camera), S(cam_mode), I(fx_level), I(overlay), I(ambient_s), I(view_cycle_s),
+    S(locale), S(currency), I(number_style), I(date_style), I(clock_style), I(clock_seconds),
+    I(temp_unit), I(length_unit), I(weight_unit), S(assets),
 };
 #undef S
 #undef I

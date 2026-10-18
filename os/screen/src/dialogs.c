@@ -171,6 +171,31 @@ static void action_cb(lv_event_t *e)
     k2core_cfs_action(picking->label, (const char *)lv_event_get_user_data(e));
 }
 
+// load/unload move the toolhead and heat: ask first, then close the picker; progress shows
+// on the Filament page's toolhead card
+static void op_go(void *ud)
+{
+    if (!picking) return;
+    k2core_cfs_action(picking->label, (const char *)ud);
+    ui_modal_close(picking->bg);
+}
+
+static void op_cb(lv_event_t *e)
+{
+    if (!picking) return;
+    const char *action = lv_event_get_user_data(e);
+    char t[64], b[220];
+    if (!strcmp(action, "load")) {
+        snprintf(t, sizeof t, "Load bay %s into the toolhead?", picking->label);
+        snprintf(b, sizeof b, "The printer heats, cuts and retracts whatever is loaded now, feeds bay %s to the toolhead "
+                 "and purges until the colour is clean. About two minutes.", picking->label);
+    } else {
+        snprintf(t, sizeof t, "Unload the toolhead?");
+        snprintf(b, sizeof b, "The printer heats, cuts the filament at the toolhead and retracts it back to its CFS bay.");
+    }
+    ui_confirm(t, b, !strcmp(action, "load") ? "Load" : "Unload", false, op_go, (void *)action);
+}
+
 void ui_pick_profile(int box, int slot, const char *label)
 {
     if (picking) return;
@@ -183,19 +208,21 @@ void ui_pick_profile(int box, int slot, const char *label)
     lv_obj_t *body;
     picking->bg = ui_modal(t, 620, 440, &body);
     lv_obj_add_event_cb(picking->bg, pick_gone, LV_EVENT_DELETE, NULL);
-    // k2core actions: re-read the RFID tag, clear a bay error (load/unload: not in k2core yet)
+    // k2core actions: load this bay, unload the toolhead, re-read the RFID tag, clear a bay error
+    lv_obj_t *load = mk_btn(body, LV_SYMBOL_DOWNLOAD, "Load", BTN_PRIMARY);
+    lv_obj_t *unload = mk_btn(body, LV_SYMBOL_UPLOAD, "Unload", BTN_NORMAL);
     lv_obj_t *refresh = mk_btn(body, LV_SYMBOL_REFRESH, "Re-read tag", BTN_NORMAL);
     lv_obj_t *clear = mk_btn(body, LV_SYMBOL_OK, "Clear error", BTN_NORMAL);
-    lv_obj_set_size(refresh, 170, 44);
-    lv_obj_set_size(clear, 170, 44);
-    lv_obj_set_pos(refresh, 0, 0);
-    lv_obj_set_pos(clear, 180, 0);
-    lv_obj_set_style_text_font(refresh, F14, 0);
-    lv_obj_set_style_text_font(clear, F14, 0);
+    lv_obj_t *bs[] = { load, unload, refresh, clear };
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_size(bs[i], 138, 44);
+        lv_obj_set_pos(bs[i], i * 146, 0);
+        lv_obj_set_style_text_font(bs[i], F14, 0);
+    }
+    lv_obj_add_event_cb(load, op_cb, LV_EVENT_CLICKED, "load");
+    lv_obj_add_event_cb(unload, op_cb, LV_EVENT_CLICKED, "unload");
     lv_obj_add_event_cb(refresh, action_cb, LV_EVENT_CLICKED, "refresh");
     lv_obj_add_event_cb(clear, action_cb, LV_EVENT_CLICKED, "clear_error");
-    lv_obj_t *hint = mk_label(body, F12, C_DIM, "via k2core");
-    lv_obj_set_pos(hint, 362, 14);
     picking->msg = mk_label(body, F14, C_WARN, "Loading profiles from k2ctl...");
     lv_obj_set_pos(picking->msg, 0, 52);
     lv_obj_set_width(picking->msg, LV_PCT(100));

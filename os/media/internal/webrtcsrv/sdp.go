@@ -46,6 +46,7 @@ func normalizeOffer(sdp string) (string, error) {
 	hasH264 := false
 	for idx, m := range media {
 		isVideo := strings.HasPrefix(m.lines[0], "m=video ")
+		rtpmap := map[string]bool{}
 		h264 := map[string]bool{}
 		fmtpIdx := map[string]int{}
 		hasMid := false
@@ -55,12 +56,26 @@ func normalizeOffer(sdp string) (string, error) {
 				hasMid = true
 			case strings.HasPrefix(l, "a=rtpmap:"):
 				pt, enc := splitAttr(l[len("a=rtpmap:"):])
+				rtpmap[pt] = true
 				if strings.HasPrefix(strings.ToUpper(enc), "H264/") {
 					h264[pt] = true
 				}
 			case strings.HasPrefix(l, "a=fmtp:"):
 				pt, _ := splitAttr(l[len("a=fmtp:"):])
 				fmtpIdx[pt] = i
+			}
+		}
+		if len(rtpmap) > 0 {
+			if fields := strings.Fields(m.lines[0]); len(fields) > 3 {
+				kept := make([]string, 0, len(fields)-3)
+				for _, pt := range fields[3:] {
+					if rtpmap[pt] {
+						kept = append(kept, pt)
+					}
+				}
+				if len(kept) > 0 && len(kept) != len(fields)-3 {
+					m.lines[0] = strings.Join(append(fields[:3], kept...), " ")
+				}
 			}
 		}
 		if isVideo && len(h264) > 0 && !strings.HasPrefix(m.lines[0], "m=video 0 ") {
@@ -70,8 +85,16 @@ func normalizeOffer(sdp string) (string, error) {
 		for _, l := range m.lines {
 			if strings.HasPrefix(l, "a=fmtp:") {
 				pt, params := splitAttr(l[len("a=fmtp:"):])
+				if len(rtpmap) > 0 && !rtpmap[pt] {
+					continue
+				}
 				if h264[pt] {
 					l = "a=fmtp:" + pt + " " + fillH264Params(params)
+				}
+			} else if strings.HasPrefix(l, "a=rtcp-fb:") {
+				pt, _ := splitAttr(l[len("a=rtcp-fb:"):])
+				if len(rtpmap) > 0 && pt != "*" && !rtpmap[pt] {
+					continue
 				}
 			}
 			out = append(out, l)

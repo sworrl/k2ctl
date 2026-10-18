@@ -85,5 +85,9 @@
   {"code": 9005, "source": "k2core", "severity": "error", "message": "A started job failed k2core's checks."},
   {"code": 9006, "source": "k2core", "severity": "warning", "message": "A fault happened during the print but Klipper did not pause."},
   {"code": 9007, "source": "k2core", "severity": "warning", "message": "A power-loss resume is pending."},
-  {"code": 9008, "source": "k2core", "severity": "error", "message": "CFS load or unload stopped. Heaters were turned off."}
+  {"code": 9008, "source": "k2core", "severity": "error", "message": "CFS load or unload stopped, or Klipper skipped its steps, or the toolhead sensor did not confirm it. Heaters were turned off (only the nozzle while a print is paused). Clear the box error and retry."},
+  {"code": 9009, "source": "k2core", "severity": "warning", "message": "A CFS bay holds flexible filament (TPU), which the K2 CFS cannot feed. Move it to the external spool holder."},
+  {"code": 9010, "source": "k2core", "severity": "error", "message": "No filament in the toolhead: the print was paused before it printed air. Load the slot and resume (k2core_print_load_resume)."},
+  {"code": 9020, "source": "k2core", "severity": "warning", "message": "The feed watchdog sees extrusion commanded but the filament may not be moving."},
+  {"code": 9021, "source": "k2core", "severity": "error", "message": "The feed watchdog found the filament not moving while extrusion was commanded, and acted (print.on_problem)."}
 ]

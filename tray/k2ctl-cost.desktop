@@ -2,7 +2,7 @@
 Type=Application
 Name=K2 print cost
 Comment=Price a sliced print (filament and electricity) with the K2's k2ctl
-Exec=k2ctl-tray --cost %F
+Exec=K2ctl --cost %F
 Icon=k2ctl
 Terminal=false
 Categories=Utility;

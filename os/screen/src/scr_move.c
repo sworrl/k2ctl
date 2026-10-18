@@ -1,4 +1,5 @@
-// Move: home and jog. Jogging an axis needs it homed first (toolhead.homed_axes) and is
+// Move: home, jog, and Unlock head (k2core_unclog_unlock, M84 without k2core). Jogging an
+// axis needs it homed first (toolhead.homed_axes) and is
 // locked while a print runs. Moves are relative: G91, G1, G90, the same as Fluidd sends.
 #include "ui.h"
 #include "moon.h"
@@ -8,6 +9,8 @@
 static const float STEPS[] = { 0.1f, 1, 10, 50 };
 static int step_i = 2;
 static lv_obj_t *jog[6], *stepb[4], *pos, *homed, *b_home, *b_homexy, *b_off, *b_estop;
+
+lv_obj_t *move_unlock_obj(void) { return b_off; }   // desktop test
 enum { J_YP, J_XM, J_XP, J_YM, J_ZP, J_ZM };
 
 static void jog_cb(lv_event_t *e)
@@ -23,6 +26,14 @@ static void jog_cb(lv_event_t *e)
 }
 
 static void step_cb(lv_event_t *e) { step_i = (int)(intptr_t)lv_event_get_user_data(e); }
+static void unclog_cb(lv_event_t *e) { ui_show(SCR_NOZZLE); }
+// Unlock head (was "Motors off"): the same confirm and k2core call as the unclog screen
+static void unlock_cb(lv_event_t *e)
+{
+    const char *why = btn_gated(lv_event_get_current_target_obj(e));
+    if (why) { fprintf(stderr, "k2screen: move: Unlock head not sent: %s\n", why); ui_toast_quiet(true, "Unlock head: %s", why); return; }
+    nozzle_unlock_ask();
+}
 static void home_cb(lv_event_t *e) { moon_gcode((const char *)lv_event_get_user_data(e)); }
 static void do_estop(void *ud) { (void)ud; moon_estop(); }
 static void estop_cb(lv_event_t *e)
@@ -86,9 +97,12 @@ void move_create(lv_obj_t *parent)
     b_home = mk_btn(s, LV_SYMBOL_HOME, "Home all axes", BTN_PRIMARY);
     lv_obj_set_size(b_home, LV_PCT(100), 56);
     lv_obj_add_event_cb(b_home, home_cb, LV_EVENT_CLICKED, "G28");
-    b_off = mk_btn(s, LV_SYMBOL_POWER, "Motors off", BTN_NORMAL);
+    lv_obj_t *b_unclog = mk_btn(s, LV_SYMBOL_DOWNLOAD, "Heat & unclog", BTN_NORMAL);
+    lv_obj_set_size(b_unclog, LV_PCT(100), 52);
+    lv_obj_add_event_cb(b_unclog, unclog_cb, LV_EVENT_CLICKED, NULL);
+    b_off = mk_btn(s, LV_SYMBOL_SHUFFLE, "Unlock head", BTN_NORMAL);
     lv_obj_set_size(b_off, LV_PCT(100), 52);
-    lv_obj_add_event_cb(b_off, home_cb, LV_EVENT_CLICKED, "M84");
+    lv_obj_add_event_cb(b_off, unlock_cb, LV_EVENT_CLICKED, NULL);
     b_estop = mk_btn(s, LV_SYMBOL_WARNING, "Emergency stop", BTN_DANGER);
     lv_obj_set_size(b_estop, LV_PCT(100), 52);
     lv_obj_add_event_cb(b_estop, estop_cb, LV_EVENT_CLICKED, NULL);
@@ -113,7 +127,7 @@ void move_update(const printer_t *p)
     set_enabled(jog[J_ZM], free_ && hz);
     set_enabled(b_home, free_);
     set_enabled(b_homexy, free_);
-    set_enabled(b_off, free_);
+    btn_gate(b_off, !ok ? "the printer is not ready" : ui_busy(p) ? "not during a print" : NULL);
     set_enabled(b_estop, p->moon_up);
     for (int k = 0; k < 4; k++) {
         if (k == step_i) lv_obj_add_state(stepb[k], LV_STATE_CHECKED);

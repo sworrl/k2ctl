@@ -45,6 +45,9 @@ type Eye struct {
 	watchMu sync.Mutex
 	watch   watchState
 
+	feedMu sync.Mutex
+	feed   feedState
+
 	http *http.Client
 }
 
@@ -81,8 +84,9 @@ func (e *Eye) ffmpeg() string {
 	return p
 }
 
-// Frame returns a still. source: "auto" (live WebRTC when ffmpeg is available, else the
-// printer AI's capture), "live", or "printer". width 0 means the configured width.
+// Frame returns a still. source: "auto" (the camera service's HTTP snapshot, then live
+// WebRTC when ffmpeg is available, then the printer AI's capture), "http", "live", or
+// "printer". width 0 means the configured width.
 func (e *Eye) Frame(ctx context.Context, source string, width int) (*camera.Frame, error) {
 	if width <= 0 || width > e.Cfg.Width {
 		width = e.Cfg.Width
@@ -91,6 +95,12 @@ func (e *Eye) Frame(ctx context.Context, source string, width int) (*camera.Fram
 	var err error
 	switch source {
 	case "", "auto":
+		if e.Cfg.SnapshotURL != "off" {
+			if f, err = e.httpFrame(ctx); err == nil {
+				break
+			}
+			e.Log.Printf("http snapshot failed, trying the next source: %v", err)
+		}
 		if e.ffmpeg() != "" {
 			if f, err = e.liveFrame(ctx); err == nil {
 				break
@@ -98,12 +108,14 @@ func (e *Eye) Frame(ctx context.Context, source string, width int) (*camera.Fram
 			e.Log.Printf("live frame failed, using printer capture: %v", err)
 		}
 		f, err = e.printerFrame(ctx, width)
+	case "http":
+		f, err = e.httpFrame(ctx)
 	case "live":
 		f, err = e.liveFrame(ctx)
 	case "printer":
 		f, err = e.printerFrame(ctx, width)
 	default:
-		return nil, fmt.Errorf("source must be auto, live or printer")
+		return nil, fmt.Errorf("source must be auto, http, live or printer")
 	}
 	if err != nil {
 		return nil, err
@@ -117,6 +129,42 @@ func (e *Eye) Frame(ctx context.Context, source string, width int) (*camera.Fram
 		}
 	}
 	return f, nil
+}
+
+// httpFrame GETs a JPEG from the printer's camera service (snapshot_url, default
+// http://<printer>:8000/snapshot.jpg). It answers in well under a second when it is up, so
+// the timeout is short and the WebRTC path is the fallback.
+func (e *Eye) httpFrame(ctx context.Context) (*camera.Frame, error) {
+	u := e.Cfg.SnapshotURL
+	if u == "off" {
+		return nil, errors.New("snapshot_url is off")
+	}
+	if u == "" {
+		u = "http://" + e.Cfg.Printer + ":8000/snapshot.jpg"
+	}
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, "GET", u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("http snapshot: %w", err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, fmt.Errorf("http snapshot: %w", err)
+	}
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("http snapshot: HTTP %d", resp.StatusCode)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, fmt.Errorf("http snapshot: not a JPEG: %w", err)
+	}
+	return &camera.Frame{JPEG: b, At: time.Now(), Bytes: len(b), Width: cfg.Width, Height: cfg.Height, Source: "http"}, nil
 }
 
 // liveFrame keeps a WebRTC session open while frames are being asked for and drops it
@@ -138,25 +186,52 @@ func (e *Eye) liveFrame(ctx context.Context) (*camera.Frame, error) {
 	e.grabUsed = time.Now()
 	e.grabMu.Unlock()
 
-	deadline := time.Now().Add(8 * time.Second)
+	// never wait more than liveWait for a keyframe: Snapshot can block behind another
+	// decode, so it runs in its own goroutine and is abandoned when the time is up
+	lctx, cancel := context.WithTimeout(ctx, liveWait)
+	defer cancel()
+	type res struct {
+		f   *camera.Frame
+		err error
+	}
+	var stale *camera.Frame
 	for {
-		f, err := g.Snapshot(ctx, 1500*time.Millisecond)
-		if err == nil && !f.Stale {
-			return f, nil
-		}
-		if time.Now().After(deadline) {
-			if err == nil {
-				return f, nil // stale but better than nothing; Frame.Stale says so
+		ch := make(chan res, 1)
+		go func() {
+			f, err := g.Snapshot(lctx, 1500*time.Millisecond)
+			ch <- res{f, err}
+		}()
+		var r res
+		select {
+		case r = <-ch:
+		case <-lctx.Done():
+			if stale != nil {
+				return stale, nil // stale but better than nothing; Frame.Stale says so
 			}
-			return nil, err
+			return nil, fmt.Errorf("camera: no live frame within %s", liveWait)
+		}
+		if r.err == nil && !r.f.Stale {
+			return r.f, nil
+		}
+		if r.err == nil {
+			stale = r.f
 		}
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-lctx.Done():
+			if stale != nil {
+				return stale, nil
+			}
+			if r.err != nil {
+				return nil, r.err
+			}
+			return nil, fmt.Errorf("camera: no live frame within %s", liveWait)
 		case <-time.After(300 * time.Millisecond):
 		}
 	}
 }
+
+// liveWait caps how long a WebRTC frame may take, keyframe included.
+const liveWait = 10 * time.Second
 
 func (e *Eye) reapGrabber() {
 	for {

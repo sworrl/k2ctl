@@ -35,6 +35,12 @@ void fx_marker(lv_obj_t *marker);            // pulse this while ambient (NULL t
 // progress ring: gradient arc with a glow, orbit dashes and a head dot
 lv_obj_t *fx_ring_create(lv_obj_t *parent, int size);
 void fx_ring_set(lv_obj_t *ring, float pct, bool active);
+void fx_ring_note(lv_obj_t *ring, const char *text);   // small line under the percent ("" hides it)
+// Money leaving: n coins or notes drift up out of the ring's note, sway, turn over once and
+// fade. img is the real coin or note (NULL: the glyph text instead). big is a whole unit
+// going: larger, slower, and the note flinches.
+void fx_money(lv_obj_t *ring, const lv_image_dsc_t *img, const char *glyph, int n, bool big);
+void fx_coins(lv_obj_t *ring, int n, bool big);        // fx_money with a "$"
 
 // numbers that roll to a new value instead of jumping
 typedef struct {

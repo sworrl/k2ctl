@@ -54,7 +54,7 @@ need_packages() {
 # ---------- uninstall ----------
 if [ "$UNINSTALL" = 1 ]; then
   say "removing the tray app from this desktop"
-  pkill -x k2ctl-tray 2>/dev/null || true
+  pkill -x k2ctl-tray 2>/dev/null || true; pkill -x K2ctl 2>/dev/null || true
   rm -f "$HOME/.local/bin/k2ctl-tray" "$HOME/.local/share/applications/k2ctl-tray.desktop" \
         "$HOME/.local/share/applications/k2ctl-cost.desktop" \
         "$HOME/.config/autostart/k2ctl-tray.desktop"
@@ -145,7 +145,7 @@ fi
 if [ "$DO_DESKTOP" = 1 ]; then
   say "installing the tray app for this user"
   mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications"
-  install -m 755 tray/build/k2ctl-tray "$HOME/.local/bin/k2ctl-tray"
+  install -m 755 tray/build/K2ctl "$HOME/.local/bin/k2ctl-tray"
   sed "s|^Exec=.*|Exec=$HOME/.local/bin/k2ctl-tray|" tray/k2ctl-tray.desktop > "$HOME/.local/share/applications/k2ctl-tray.desktop"
   # "Open with > K2 print cost" for .gcode and .3mf files
   sed "s|^Exec=.*|Exec=$HOME/.local/bin/k2ctl-tray --cost %F|" tray/k2ctl-cost.desktop > "$HOME/.local/share/applications/k2ctl-cost.desktop"
@@ -167,7 +167,7 @@ if [ "$DO_DESKTOP" = 1 ]; then
     sed "s|^Exec=.*|Exec=$HOME/.local/bin/k2ctl-tray|" tray/k2ctl-tray.desktop > "$HOME/.config/autostart/k2ctl-tray.desktop"
   fi
   command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
-  pkill -x k2ctl-tray 2>/dev/null || true
+  pkill -x k2ctl-tray 2>/dev/null || true; pkill -x K2ctl 2>/dev/null || true
   if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     (setsid -f "$HOME/.local/bin/k2ctl-tray" >/dev/null 2>&1 </dev/null) || true
   fi

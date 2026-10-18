@@ -34,6 +34,8 @@ type WatchPatch struct {
 	PauseOnFail   *bool     `json:"pause_on_fail"`
 	FailStreak    *int      `json:"fail_streak"`
 	MinConfidence *float64  `json:"min_confidence"`
+	FeedEnabled   *bool     `json:"feed_enabled"`    // the extrusion check for k2core (feed.enabled)
+	FeedIntervalS *int      `json:"feed_interval_s"` // feed.interval_s
 }
 
 func (e *Eye) PatchWatch(p WatchPatch) error {
@@ -75,14 +77,27 @@ func (e *Eye) PatchWatch(p WatchPatch) error {
 	if p.MinConfidence != nil && *p.MinConfidence > 0 && *p.MinConfidence <= 1 {
 		w.MinConfidence = *p.MinConfidence
 	}
+	f := e.Cfg.Feed
+	if p.FeedEnabled != nil {
+		f.Enabled = *p.FeedEnabled
+	}
+	if p.FeedIntervalS != nil {
+		if *p.FeedIntervalS < 30 {
+			return errors.New("feed_interval_s must be at least 30")
+		}
+		f.IntervalS = *p.FeedIntervalS
+	}
 	e.Cfg.Watch = w
+	e.Cfg.Feed = f
 	return e.Cfg.Save()
 }
 
 func (e *Eye) watchView() map[string]any {
 	e.watchMu.Lock()
-	defer e.watchMu.Unlock()
-	return map[string]any{"config": e.Cfg.Watch, "state": e.watch}
+	v := map[string]any{"config": e.Cfg.Watch, "state": e.watch}
+	e.watchMu.Unlock()
+	v["feed"] = e.feedView()
+	return v
 }
 
 // RunWatch loops until ctx ends. It wakes every 15 s, but only spends model calls while a
