@@ -10,11 +10,11 @@
 // Modes (measured on the K2's Cortex-A7, 2026-10-16):
 //   - "key" (default): keyframes only, one picture a second. 108 ms CPU per keyframe,
 //     about 11 % of one core.
-//   - "smooth" (opt-in): every frame, up to 15 fps, with the deblocking filter skipped and
-//     ffmpeg's fast decoding shortcuts. Every frame at full quality measured 55 ms each
-//     (about 83 % of a core at 15 fps), so smooth runs under a hard cap: if the decoder's
-//     measured CPU goes over SmoothCap (default 40 % of one core) it drops to key mode for
-//     the rest of that decoder's life.
+//   - "smooth" (default on k2screen): every frame, up to 15 fps, with the deblocking filter
+//     skipped and ffmpeg's fast decoding shortcuts. Every frame at 440x330 uses ~62 % of one
+//     core (~31 % of the dual-core chip, running at nice 10 on one thread), so smooth runs
+//     under a hard cap: if the decoder's measured CPU goes over SmoothCap (default 85 % of one
+//     core) it drops to key mode for the rest of that decoder's life.
 //
 // P-frames depend on the frames before them, so there is nothing in between: more than one
 // picture a second means decoding all of them.
@@ -48,7 +48,7 @@ const (
 // Config for the feed.
 type Config struct {
 	FFmpeg      string        // path to ffmpeg
-	SmoothCap   float64       // smooth mode: hard CPU cap, percent of one core (default 40)
+	SmoothCap   float64       // smooth mode: hard CPU cap, percent of one core (default 85)
 	Linger      time.Duration // keep the decoder this long after the last client (default 5 s)
 	MaxDecoders int           // distinct sizes decoded at once (default 2)
 	MaxW, MaxH  int           // largest frame (default 1280x720)
@@ -77,7 +77,7 @@ var ErrNoDecoder = errors.New("no ffmpeg for the screen feed")
 // New creates the feed.
 func New(cfg Config, h *hub.Hub) *Feed {
 	if cfg.SmoothCap <= 0 {
-		cfg.SmoothCap = 40
+		cfg.SmoothCap = 85
 	}
 	if cfg.Linger <= 0 {
 		cfg.Linger = 5 * time.Second

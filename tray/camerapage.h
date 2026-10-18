@@ -3,7 +3,9 @@
 #include <QImage>
 #include <QPointer>
 #include <QTimer>
+#include <QVector>
 
+#include "macnative.h"
 #include "page.h"
 
 class QLabel;
@@ -38,13 +40,14 @@ private:
     double m_aspect;
 };
 
-// Stills from k2cam through k2ctl: /api/camera/snapshot.jpg?w= on a current k2ctl, else the
-// printer AI's /api/camera/capture.jpg (older k2ctl), else an MJPEG stream URL from Settings
-// (K1-series printers). Fetches one picture per interval while running.
+// Live H.264 stream (/api/camera/stream.h264 or :8000/stream.h264, hardware-decoded on macOS at
+// 15 fps with zero printer CPU), falling back to stills from k2cam (/api/camera/snapshot.jpg?w=),
+// the printer AI's /api/camera/capture.jpg (older k2ctl), or an MJPEG stream URL from Settings.
 class CameraFeed : public QObject {
     Q_OBJECT
 public:
     explicit CameraFeed(TrayApp *app, QObject *parent = nullptr);
+    ~CameraFeed() override;
     void setInterval(int ms);
     void setWidth(int w) { m_w = w; }
     void start();
@@ -53,6 +56,7 @@ public:
     void fetchOnce();
     QString source() const { return m_source; }
     QDateTime lastFrame() const { return m_last; }
+    double fps() const { return m_fps; }
 
 signals:
     void frame(const QImage &img);
@@ -60,15 +64,22 @@ signals:
 
 private:
     void tryFetch();
+    void startH264Stream(const QUrl &u, int nextModeOn404);
+    void recordFrame(const QImage &img);
     TrayApp *m_app;
     QTimer m_timer;
     int m_w = 960;
-    int m_mode = 0; // 0 snapshot, 1 capture, 2 mjpeg, 3 none
+    int m_intervalMs = 1000;
+    int m_mode = -2; // -2 k2ctl stream.h264, -1 direct :8000/stream.h264, 0 snapshot, 1 capture, 2 mjpeg, 3 none
     bool m_busy = false;
     QString m_source;
     QDateTime m_last;
+    QVector<qint64> m_frameTimes;
+    double m_fps = 0.0;
     QPointer<QNetworkReply> m_mjpeg;
+    QPointer<QNetworkReply> m_stream;
     QByteArray m_buf;
+    class MacNative::H264Decoder *m_h264 = nullptr;
 };
 
 // The Camera page: the still, refreshed every second by default, with a pause, the interval,

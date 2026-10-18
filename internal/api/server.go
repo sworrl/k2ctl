@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/timelapse/frames", s.timelapseFrames)
 	mux.HandleFunc("GET /api/timelapse/frame/{n}", s.timelapseFrame) // n is "12.jpg", "12" or "latest"
 	mux.HandleFunc("GET /api/camera/snapshot.jpg", s.cameraSnapshot)
+	mux.HandleFunc("GET /api/camera/stream.h264", s.cameraStreamH264)
 	mux.HandleFunc("GET /api/temps/history", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"step_s": 2, "samples": s.Store.History()})
 	})

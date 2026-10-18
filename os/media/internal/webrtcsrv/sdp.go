@@ -154,3 +154,25 @@ func fillH264Params(params string) string {
 	}
 	return strings.TrimRight(params, ";") + ";" + strings.Join(add, ";")
 }
+
+// rewriteMDNSCandidates replaces ".local" candidate addresses in an SDP with ip.
+func rewriteMDNSCandidates(sdp, ip string) string {
+	if ip == "" {
+		return sdp
+	}
+	lines := strings.Split(sdp, "\n")
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "a=candidate:") {
+			continue
+		}
+		f := strings.Fields(l)
+		if len(f) >= 6 && strings.HasSuffix(strings.ToLower(f[4]), ".local") {
+			f[4] = ip
+			lines[i] = strings.Join(f, " ")
+			if strings.HasSuffix(l, "\r") {
+				lines[i] += "\r"
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}

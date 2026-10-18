@@ -98,7 +98,7 @@ func defaults() Config {
 		CORSOrigin:            "*",
 		MaxStreams:            4,
 		FFmpeg:                "auto",
-		ScreenSmoothCap:       40,
+		ScreenSmoothCap:       85,
 		TimelapseDir:          "/mnt/UDISK/timelapse",
 		TimelapseFPS:          30,
 		TimelapseMinFreeMB:    200,

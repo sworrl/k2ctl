@@ -187,3 +187,47 @@ func (s *Server) timelapseFrame(w http.ResponseWriter, r *http.Request) {
 func (s *Server) cameraSnapshot(w http.ResponseWriter, r *http.Request) {
 	s.camProxy(w, r, "/snapshot.jpg")
 }
+
+// cameraStreamH264 proxies k2cam's live 15 fps H.264 Annex-B stream (/stream.h264) for the
+// desktop app and other clients, flushing every chunk immediately.
+func (s *Server) cameraStreamH264(w http.ResponseWriter, r *http.Request) {
+	u := url.URL{Scheme: "http", Host: s.camHost(), Path: "/stream.h264"}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		fail(w, 502, fmt.Errorf("k2cam: %w", err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, 64<<10))
+		return
+	}
+	w.Header().Set("Content-Type", "video/h264")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	fl, _ := w.(http.Flusher)
+	rc := http.NewResponseController(w)
+	buf := make([]byte, 32<<10)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		if rerr != nil {
+			return
+		}
+	}
+}

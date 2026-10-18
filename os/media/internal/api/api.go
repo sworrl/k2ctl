@@ -373,6 +373,11 @@ func (a *apiServer) stream(w http.ResponseWriter, r *http.Request) {
 			if _, err := w.Write(f.AnnexB()); err != nil {
 				return
 			}
+			// Access Unit Delimiter (ITU-T H.264 7.3.2.4) lets streaming decoders flush
+			// the slice immediately instead of waiting for the next frame's start code.
+			if _, err := w.Write([]byte{0, 0, 0, 1, 0x09, 0xf0}); err != nil {
+				return
+			}
 			if fl != nil {
 				fl.Flush()
 			}

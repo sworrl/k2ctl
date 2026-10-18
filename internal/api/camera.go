@@ -47,7 +47,9 @@ func (s *Server) cameraOffer(w http.ResponseWriter, r *http.Request) {
 	// usable remote candidate, and DTLS stalls. We know where the request came from, so
 	// swap the mDNS names for the client's LAN address.
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
-		offer.SDP = rewriteMDNSCandidates(offer.SDP, host)
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			offer.SDP = rewriteMDNSCandidates(offer.SDP, host)
+		}
 	}
 	raw, _ := json.Marshal(offer)
 	body := base64.StdEncoding.EncodeToString(raw)

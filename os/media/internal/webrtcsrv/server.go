@@ -189,6 +189,9 @@ var ErrBusy = errors.New("too many camera sessions")
 // Answer creates a session for offer and returns the complete answer (all candidates
 // included, no trickle).
 func (s *Server) Answer(ctx context.Context, kind, remote, offer string) (uint64, string, error) {
+	if ip := net.ParseIP(remote); ip != nil && !ip.IsLoopback() {
+		offer = rewriteMDNSCandidates(offer, remote)
+	}
 	norm, err := normalizeOffer(offer)
 	if err != nil {
 		s.count(func(st *Stats) { st.BadOffers++ })

@@ -36,8 +36,9 @@ export default function CameraCard({ full = false, className = '' }: { full?: bo
       const tr = pc.addTransceiver('video', { direction: 'sendrecv' })
       try {
         const caps = RTCRtpReceiver.getCapabilities('video')?.codecs ?? []
-        const h264 = caps.filter(c => c.mimeType === 'video/H264' && /42e01f/i.test(c.sdpFmtpLine || '') && /packetization-mode=1/.test(c.sdpFmtpLine || ''))
-        if (h264.length && 'setCodecPreferences' in tr) tr.setCodecPreferences(h264.slice(0, 1))
+        const h264 = caps.filter(c => c.mimeType.toLowerCase() === 'video/h264' && (!c.sdpFmtpLine || /packetization-mode=1/.test(c.sdpFmtpLine)))
+        h264.sort((a, b) => (/42e01f|4d001f/i.test(b.sdpFmtpLine || '') ? 1 : 0) - (/42e01f|4d001f/i.test(a.sdpFmtpLine || '') ? 1 : 0))
+        if (h264.length && 'setCodecPreferences' in tr) tr.setCodecPreferences(h264)
       } catch { /* codec preferences are optional */ }
       pc.ontrack = ev => {
         const v = videoRef.current

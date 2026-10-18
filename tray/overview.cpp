@@ -204,7 +204,7 @@ OverviewPage::OverviewPage(TrayApp *app, QWidget *parent) : Page(app, parent) {
     auto *cl = new QVBoxLayout(camCard);
     cl->setContentsMargins(16, 14, 16, 16);
     cl->setSpacing(10);
-    cl->addWidget(new Viz::MicroHeader("Camera", camCard, "a still every 10 s"));
+    cl->addWidget(new Viz::MicroHeader("Camera", camCard, "live"));
     m_still = new StillView(camCard);
     m_still->setMessage("Waiting for the first picture");
     m_still->setCursor(Qt::PointingHandCursor);
@@ -223,10 +223,13 @@ OverviewPage::OverviewPage(TrayApp *app, QWidget *parent) : Page(app, parent) {
 
     m_feed = new CameraFeed(app, this);
     m_feed->setWidth(640);
-    m_feed->setInterval(10000);
+    m_feed->setInterval(1000);
     connect(m_feed, &CameraFeed::frame, this, [this](const QImage &img) {
         m_still->setImage(img);
-        m_camInfo->setText(m_feed->source() + QString::fromUtf8("  ·  ") + QDateTime::currentDateTime().toString("HH:mm:ss"));
+        QString info = m_feed->source();
+        if (m_feed->fps() >= 1.5) info += QString::fromUtf8("  ·  %1 fps").arg(m_feed->fps(), 0, 'f', 0);
+        info += QString::fromUtf8("  ·  ") + QDateTime::currentDateTime().toString("HH:mm:ss");
+        if (m_camInfo->text() != info) m_camInfo->setText(info);
     });
     connect(m_feed, &CameraFeed::failed, this, [this](const QString &why) {
         if (m_still->image().isNull()) m_still->setMessage(why);

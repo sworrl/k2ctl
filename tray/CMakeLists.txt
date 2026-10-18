@@ -70,7 +70,7 @@ if(APPLE)
     MACOSX_BUNDLE_BUNDLE_NAME K2ctl
     MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
     MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
-  target_link_libraries(K2ctl PRIVATE "-framework Security" "-framework CoreFoundation" "-framework AppKit")
+  target_link_libraries(K2ctl PRIVATE "-framework Security" "-framework CoreFoundation" "-framework AppKit" "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo")
 elseif(WIN32)
   add_executable(K2ctl WIN32 ${SOURCES})
   target_link_libraries(K2ctl PRIVATE advapi32)

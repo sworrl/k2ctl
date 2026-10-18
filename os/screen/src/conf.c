@@ -30,7 +30,7 @@ void conf_defaults(settings_t *s)
     copy_str(s->brightness_cmd, sizeof s->brightness_cmd, "brightness.sh %d");
     copy_str(s->revert_cmd, sizeof s->revert_cmd, "openk2 revert");
     copy_str(s->camera, sizeof s->camera, "127.0.0.1:8000");
-    copy_str(s->cam_mode, sizeof s->cam_mode, "key");
+    copy_str(s->cam_mode, sizeof s->cam_mode, "smooth");
     s->fx_level = 2;
     s->ambient_s = 60;
     copy_str(s->locale, sizeof s->locale, "auto");
@@ -100,7 +100,7 @@ int conf_load(settings_t *s, const char *path)
     if (!strcmp(s->screen_on_cmd, "screen.sh on")) s->screen_on_cmd[0] = 0;
     if (s->nozzle_max > 350) s->nozzle_max = 350;
     if (s->bed_max > 115) s->bed_max = 115;
-    if (strcmp(s->cam_mode, "smooth")) copy_str(s->cam_mode, sizeof s->cam_mode, "key");  // K2 bed limit, core-ui.md section 3
+    if (strcmp(s->cam_mode, "key")) copy_str(s->cam_mode, sizeof s->cam_mode, "smooth");
     return 0;
 }
 

@@ -84,14 +84,50 @@ void StillView::paintEvent(QPaintEvent *) {
 // ---- CameraFeed --------------------------------------------------------------------------------
 
 CameraFeed::CameraFeed(TrayApp *app, QObject *parent) : QObject(parent), m_app(app) {
+    if (MacNative::H264Decoder::supported()) {
+        m_h264 = new MacNative::H264Decoder([this](const QImage &img) { recordFrame(img); });
+        m_mode = -2;
+    } else {
+        m_mode = 0;
+    }
     m_timer.setInterval(1000);
     connect(&m_timer, &QTimer::timeout, this, &CameraFeed::tryFetch);
 }
 
-void CameraFeed::setInterval(int ms) { m_timer.setInterval(qMax(250, ms)); }
+CameraFeed::~CameraFeed() {
+    stop();
+    delete m_h264;
+}
+
+void CameraFeed::recordFrame(const QImage &img) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_last = QDateTime::fromMSecsSinceEpoch(now);
+    m_frameTimes.append(now);
+    while (m_frameTimes.size() > 16 || (!m_frameTimes.isEmpty() && now - m_frameTimes.first() > 3000)) {
+        m_frameTimes.removeFirst();
+    }
+    if (m_frameTimes.size() >= 2 && m_frameTimes.last() > m_frameTimes.first()) {
+        m_fps = double(m_frameTimes.size() - 1) * 1000.0 / double(m_frameTimes.last() - m_frameTimes.first());
+    } else {
+        m_fps = 0.0;
+    }
+    emit frame(img);
+}
+
+void CameraFeed::setInterval(int ms) {
+    m_intervalMs = qMax(250, ms);
+    m_timer.setInterval(m_intervalMs);
+    if (m_h264 && m_intervalMs > 1000 && m_stream) {
+        m_stream->abort();
+    } else if (m_h264 && m_intervalMs <= 1000 && m_mode >= 0) {
+        m_mode = -2;
+        if (m_timer.isActive()) tryFetch();
+    }
+}
 
 void CameraFeed::start() {
     if (!m_timer.isActive()) {
+        if (m_h264 && m_intervalMs <= 1000 && m_mode >= 0) m_mode = -2;
         m_timer.start();
         tryFetch();
     }
@@ -100,17 +136,87 @@ void CameraFeed::start() {
 void CameraFeed::stop() {
     m_timer.stop();
     if (m_mjpeg) m_mjpeg->abort();
+    if (m_stream) m_stream->abort();
+    if (m_h264) m_h264->reset();
+    m_frameTimes.clear();
+    m_fps = 0.0;
 }
 
 void CameraFeed::fetchOnce() { tryFetch(); }
 
+void CameraFeed::startH264Stream(const QUrl &u, int nextModeOn404) {
+    if (m_stream) return;
+    auto *nam = new QNetworkAccessManager(this);
+    QNetworkRequest req(u);
+    req.setTransferTimeout(10000);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply *r = nam->get(req);
+    m_stream = r;
+    if (m_h264) m_h264->reset();
+    auto checked = std::make_shared<bool>(false);
+    connect(r, &QNetworkReply::readyRead, this, [this, r, nextModeOn404, checked] {
+        const QByteArray chunk = r->readAll();
+        if (chunk.isEmpty()) return;
+        if (!*checked) {
+            *checked = true;
+            const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QString ct = r->header(QNetworkRequest::ContentTypeHeader).toString();
+            const QByteArray trimmed = chunk.left(64).trimmed().toLower();
+            if ((code >= 400) || ct.startsWith("text/html") || ct.startsWith("application/json") ||
+                trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith("{")) {
+                m_mode = nextModeOn404;
+                r->abort();
+                QTimer::singleShot(0, this, &CameraFeed::tryFetch);
+                return;
+            }
+        }
+        m_source = "k2cam live";
+        if (m_h264) m_h264->push(chunk);
+    });
+    connect(r, &QNetworkReply::finished, this, [this, r, nam, nextModeOn404, checked] {
+        const int code = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto err = r->error();
+        r->deleteLater();
+        nam->deleteLater();
+        if (err == QNetworkReply::OperationCanceledError) return;
+        if (!*checked || code == 404 || code == 501 || code == 502 || code == 503 || err != QNetworkReply::NoError) {
+            m_mode = nextModeOn404;
+            if (m_timer.isActive()) QTimer::singleShot(100, this, &CameraFeed::tryFetch);
+        }
+    });
+}
+
 void CameraFeed::tryFetch() {
     if (m_busy || !m_app->api()->configured()) return;
+    if (m_h264 && m_intervalMs <= 1000) {
+        if (m_mode == -2) {
+            startH264Stream(m_app->api()->url("/api/camera/stream.h264"), -1);
+            return;
+        }
+        if (m_mode == -1) {
+            QUrl u = m_app->api()->baseUrl();
+            u.setScheme("http");
+            u.setPort(8000);
+            u.setPath("/stream.h264");
+            u.setQuery(QString());
+            startH264Stream(u, 0);
+            return;
+        }
+    }
+    if (m_mode < 0) m_mode = 0;
     if (m_mode == 3) {
-        // try the proxy again now and then: k2ctl may have been updated
+        // try the stream/proxy again now and then: k2ctl may have been updated
         static int again = 0;
-        if (++again % 30 == 0) m_mode = 0;
+        if (++again % 10 == 0) m_mode = (m_h264 && m_intervalMs <= 1000) ? -2 : 0;
         else return;
+    }
+    if (m_mode == 0) {
+        static int retryLive = 0;
+        if (m_h264 && m_intervalMs <= 1000 && ++retryLive % 15 == 0) {
+            m_mode = -2;
+            tryFetch();
+            return;
+        }
     }
     if (m_mode == 2) {
         if (m_mjpeg) return;
@@ -140,8 +246,7 @@ void CameraFeed::tryFetch() {
                 }
                 QImage img;
                 if (img.loadFromData(QByteArray::fromRawData(m_buf.constData() + soi, eoi + 2 - soi), "JPEG")) {
-                    m_last = QDateTime::currentDateTime();
-                    emit frame(img);
+                    recordFrame(img);
                 }
                 m_buf.remove(0, eoi + 2);
             }
@@ -178,8 +283,7 @@ void CameraFeed::tryFetch() {
             return;
         }
         m_source = m_mode == 0 ? "k2cam snapshot" : "printer capture (older k2ctl: no k2cam proxy)";
-        m_last = QDateTime::currentDateTime();
-        emit frame(img);
+        recordFrame(img);
     }, this, 15000);
 }
 
@@ -220,7 +324,7 @@ CameraPage::CameraPage(TrayApp *app, QWidget *parent) : Page(app, parent) {
     m_interval->setSingleStep(250);
     m_interval->setSuffix(" ms");
     m_interval->setValue(app->settings().cameraMs);
-    m_interval->setToolTip("How often a still is fetched while this page is open");
+    m_interval->setToolTip("At 1000 ms or below, streams live 15 fps H.264; above 1000 ms, polls stills at that interval");
     hud->addWidget(m_interval);
     m_pause = new QPushButton("Pause", cardF);
     m_pause->setCheckable(true);
@@ -235,14 +339,14 @@ CameraPage::CameraPage(TrayApp *app, QWidget *parent) : Page(app, parent) {
     m_live->setToolTip("The dashboard's WebRTC live view, embedded (Qt WebEngine)");
 #else
     m_live = new QPushButton("Live View in Browser", cardF);
-    m_live->setToolTip("The dashboard's WebRTC live view opens in the browser (this build has no Qt WebEngine)");
+    m_live->setToolTip("Open the dashboard's WebRTC live view in the browser");
 #endif
     m_live->setIcon(Symbols::icon("play", Viz::Theme::current().accent));
     hud->addWidget(m_live);
     cl->addLayout(hud);
     lay->addWidget(cardF, 1);
-    m_note = Viz::mutedLabel("Stills come from k2cam through k2ctl (/api/camera/snapshot.jpg). On a k2ctl without that endpoint the printer's own capture is used, "
-                             "which refreshes slower; without either, set an MJPEG URL in Settings (K1-series).", this);
+    m_note = Viz::mutedLabel("Streams live 15 fps H.264 from k2cam (/api/camera/stream.h264) decoded in hardware on macOS. "
+                             "Set the interval above 1000 ms to poll stills instead (/api/camera/snapshot.jpg).", this);
     lay->addWidget(m_note);
 
     connect(m_feed, &CameraFeed::frame, this, [this](const QImage &img) {
@@ -296,9 +400,11 @@ CameraPage::CameraPage(TrayApp *app, QWidget *parent) : Page(app, parent) {
 void CameraPage::updateHud() {
     QStringList l;
     if (!m_feed->source().isEmpty()) l << m_feed->source();
-    if (m_feed->lastFrame().isValid()) l << "picture " + fmtAge(m_feed->lastFrame().toUTC());
+    if (m_feed->fps() >= 1.5) l << QString("%1 fps").arg(m_feed->fps(), 0, 'f', 1);
+    else if (m_feed->lastFrame().isValid()) l << "picture " + fmtAge(m_feed->lastFrame().toUTC());
     if (!m_view->image().isNull()) l << QString("%1 x %2").arg(m_view->image().width()).arg(m_view->image().height());
-    m_hud->setText(l.join(QString::fromUtf8("  ·  ")));
+    const QString text = l.join(QString::fromUtf8("  ·  "));
+    if (m_hud->text() != text) m_hud->setText(text);
 }
 
 void CameraPage::setActive(bool on) {

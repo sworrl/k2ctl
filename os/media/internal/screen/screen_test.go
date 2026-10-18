@@ -168,8 +168,8 @@ func TestSmoothCappedFallsBackToKey(t *testing.T) {
 	oldEvery, oldFn := watchEvery, cpuTimeFn
 	watchEvery = 50 * time.Millisecond
 	cpuTimeFn = func(int) (time.Duration, bool) {
-		// 80 % of a core: 40 ms CPU per 50 ms tick
-		return time.Duration(fake.Add(int64(40 * time.Millisecond))), true
+		// 90 % of a core: 45 ms CPU per 50 ms tick (above the 85 % default cap)
+		return time.Duration(fake.Add(int64(45 * time.Millisecond))), true
 	}
 	defer func() { watchEvery, cpuTimeFn = oldEvery, oldFn }()
 	f := newFeed(t)
