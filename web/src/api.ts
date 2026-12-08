@@ -81,6 +81,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+export type OtaPhase = 'idle' | 'checking' | 'available' | 'downloading' | 'verifying' | 'applying' | 'pending_reboot' | 'error'
+export interface OtaManifest {
+  version: string; img_url: string; sha256: string; notes: string
+  min_version?: string; published_at?: string; size_bytes?: number
+}
+export interface OtaPending {
+  from_slot: 'a' | 'b'; to_slot: 'a' | 'b'; previous_version: string; target_version: string; attempts: number; created_at: string
+}
+export interface OtaStatus {
+  current_version: string; active_slot?: 'a' | 'b' | null; phase: OtaPhase
+  available?: OtaManifest | null; pending_verification?: OtaPending | null
+  last_check?: string | null; download_progress?: number | null; last_error?: string | null
+}
+export interface OtaConfig {
+  enabled: boolean; check_interval_hours: number; manifest_url: string; auto_apply: boolean; channel: string
+}
+
 export const api = {
   status: () => request<Status>('/api/status'),
   profiles: () => request<Profile[]>('/api/profiles'),
@@ -112,6 +129,14 @@ export const api = {
   shareLink: (link: string) => request<ShareState>('/api/share/link', { method: 'POST', body: JSON.stringify({ link }) }),
   shareUnlink: () => request<ShareState>('/api/share/link', { method: 'DELETE' }),
   shareTest: () => request<{ ok: boolean; share: ShareState }>('/api/share/test', { method: 'POST', body: '{}' }),
+  otaStatus: () => request<{ status: OtaStatus; config: OtaConfig }>('/api/ota/status'),
+  otaCheck: () => request<{ available: OtaManifest | null; status: OtaStatus }>('/api/ota/check', { method: 'POST', body: '{}' }),
+  otaApply: (confirm: boolean, path?: string) =>
+    request<{ ok: boolean }>('/api/ota/apply', { method: 'POST', body: JSON.stringify({ confirm, ...(path ? { path } : {}) }) }),
+  otaRollback: (confirm: boolean) =>
+    request<{ ok: boolean }>('/api/ota/rollback', { method: 'POST', body: JSON.stringify({ confirm }) }),
+  otaConfig: (patch: Partial<OtaConfig>) =>
+    request<OtaConfig>('/api/ota/config', { method: 'POST', body: JSON.stringify(patch) }),
 }
 
 /** GET /api/share: the publisher's settings (never the key) and its state. */

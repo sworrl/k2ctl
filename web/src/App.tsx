@@ -12,6 +12,7 @@ import Guard from './components/Guard'
 import ChamberCard from './components/ChamberCard'
 import LibraryCard from './components/LibraryCard'
 import ShareCard from './components/ShareCard'
+import OtaCard from './components/OtaCard'
 import Backdrop from './components/Backdrop'
 import { fxInfo, setFx, type Fx } from './tier'
 import SlotDialog from './components/SlotDialog'
@@ -74,6 +75,7 @@ export default function App() {
           <Guard name="CFS" className="span-12"><CfsCard status={status} className="span-12" onPick={(box, slot) => setEditing({ box, slot })} /></Guard>
           <Guard name="Library" className="span-12"><LibraryCard jobState={jobState} className="span-12" /></Guard>
           <Guard name="Share" className="span-12"><ShareCard className="span-12" /></Guard>
+          <Guard name="Updates" className="span-12"><OtaCard className="span-12" jobState={jobState} /></Guard>
           {(status.errors ?? []).length > 0 && (
             <div className="card span-12"><h2>Device errors</h2><div className="errors">{(status.errors ?? []).map((e, i) => <div key={i}>{e}</div>)}</div></div>
           )}

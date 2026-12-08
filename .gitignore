@@ -14,3 +14,4 @@ os/*/bin/
 os/*/build/
 os/core/tools/k2tone/k2tone
 dist/
+rust/target/
