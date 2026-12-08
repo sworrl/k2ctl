@@ -95,8 +95,6 @@ if [[ "$ROOTFS_BYTES" -gt "$MAX_ROOTFS_BYTES" ]]; then
     exit 1
 fi
 
-ROOTFS_SHA256=$(sha256sum "$WORK/rootfs" | awk '{print $1}')
-
 cat > "$WORK/sw-description" <<EOF
 software =
 {
@@ -108,7 +106,7 @@ software =
 				{
 					filename = "rootfs";
 					device = "/dev/by-name/rootfsB";
-					sha256 = "$ROOTFS_SHA256";
+					installed-directly = true;
 				}
 			);
 			bootenv : (
@@ -124,7 +122,7 @@ software =
 				{
 					filename = "rootfs";
 					device = "/dev/by-name/rootfsA";
-					sha256 = "$ROOTFS_SHA256";
+					installed-directly = true;
 				}
 			);
 			bootenv : (
