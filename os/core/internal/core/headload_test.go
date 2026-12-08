@@ -322,6 +322,28 @@ func TestPrintCancelRunning(t *testing.T) {
 	}
 }
 
+func TestResumeRestoresZeroedHotend(t *testing.T) {
+	h := newHarness(t, nil)
+	h.fm.setStatus("extruder", map[string]any{"temperature": 250.0, "target": 250.0})
+	h.fm.setStatus("print_stats", map[string]any{"state": "printing", "filename": "two.gcode"})
+	h.waitFor("printing", func() bool { return h.svc.st.Snapshot().PrintState() == "printing" })
+	h.svc.Tick()
+
+	// Pause drops extruder target to 140 and saves 250 in PRINTER_PARAM.hotend_temp.
+	h.fm.setStatus("extruder", map[string]any{"temperature": 140.0, "target": 140.0})
+	h.fm.setStatus("gcode_macro PRINTER_PARAM", map[string]any{"hotend_temp": 250.0})
+	h.fm.setStatus("print_stats", map[string]any{"state": "paused", "filename": "two.gcode"})
+	h.waitFor("paused", func() bool { return h.svc.st.Snapshot().PrintState() == "paused" })
+	h.svc.Tick()
+
+	// Buggy stock RESUME_EXTERNAL zeroes extruder target right before print_stats -> printing.
+	h.fm.setStatus("extruder", map[string]any{"temperature": 248.0, "target": 0.0})
+	h.fm.setStatus("print_stats", map[string]any{"state": "printing", "filename": "two.gcode"})
+	h.waitFor("resumed", func() bool { return h.svc.st.Snapshot().PrintState() == "printing" })
+	h.svc.Tick()
+	h.waitFor("restored M104 S250", func() bool { return slices.Contains(h.fm.scriptList(), "M104 S250") })
+}
+
 func TestRS485Unjam(t *testing.T) {
 	frame := makeRS485BoxReply(0x02, 0x0d)
 	want := []byte{0xf7, 0x02, 0x03, 0x00, 0x0d, 0x9e}

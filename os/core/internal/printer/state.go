@@ -22,6 +22,7 @@ var Objects = []string{
 	// feed watchdog: live_extruder_velocity, the strain gauge placeholder, the hotend fan
 	// (a heater covariate) and fan RPMs (logged)
 	"motion_report", "prtouch_v3", "heater_fan hotend_fan", "fan_feedback",
+	"gcode_macro PRINTER_PARAM",
 	"gcode_macro SDCARD_PRINT_FILE",
 }
 

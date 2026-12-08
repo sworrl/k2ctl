@@ -81,10 +81,9 @@ func tunePWM(cfg config.SoundConfig, notes []Note) error {
 			continue
 		}
 		p := int64(1e9/n.Hz + 0.5)
-		// duty to 0 first so a shorter period is never rejected for duty > period
-		if err := sysWrite(duty, "0"); err != nil {
-			return fmt.Errorf("pwm duty: %w", err)
-		}
+		// duty to 0 first so a shorter period is never rejected for duty > period;
+		// on a freshly exported channel period is 0 and writing duty_cycle returns EINVAL.
+		_ = sysWrite(duty, "0")
 		if err := sysWrite(period, strconv.FormatInt(p, 10)); err != nil {
 			return fmt.Errorf("pwm period %d ns: %w", p, err)
 		}

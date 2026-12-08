@@ -673,3 +673,62 @@ func TestHeaterCycleWithVaryingFlowNoFalseWarn(t *testing.T) {
 		}
 	}
 }
+
+// On the K2, the CFS measuring_wheel only advances when the ~28 mm spring buffer refills,
+// staying completely still in between. During slow first-layer features (0.2..0.5 mm/s, so
+// 6..15 mm per 30 s window) bursts are 55..140 s apart; D1 must not false-alarm between
+// bursts, including right after a pause/resume, and must still act when feeding really stops.
+func TestCFSWheelBufferBurstsSlowPrint(t *testing.T) {
+	e := New(config.DefaultFeedwatch(), "", t.Logf)
+	now := t0
+	used, fed, lastBurstFed := 0.0, 0.0, 0.0
+	wheel := -210629.0
+	scale := -1.0166
+	feeding := true
+	step := func(state string, v float64, secs int) (warns, acts int) {
+		for i := 0; i < secs; i++ {
+			now = now.Add(time.Second)
+			if state == "printing" {
+				used += v
+				if feeding {
+					fed += v
+				}
+				if fed-lastBurstFed >= 28.0 {
+					lastBurstFed = fed
+					wheel = -210629.0 + math.Round(scale*fed)
+				}
+			}
+			res := e.Observe(Sample{
+				T: now, State: state,
+				FilamentUsed: used, HasUsed: true,
+				Velocity: v, HasVelocity: true,
+				BoxEnable: true, Wheels: map[int]float64{1: wheel},
+				Filament: true, HasFilament: true,
+			})
+			if res.Warn {
+				warns++
+			}
+			if res.Act {
+				acts++
+			}
+		}
+		return warns, acts
+	}
+	// Calibrate on initial extrusion, then slow down to 0.25..0.45 mm/s (7.5..13.5 mm / 30 s).
+	if w, a := step("printing", 0.9, 5*60); w != 0 || a != 0 {
+		t.Fatalf("initial feeding: warns %d acts %d", w, a)
+	}
+	if w, a := step("printing", 0.28, 10*60); w != 0 || a != 0 {
+		t.Fatalf("slow first layer: warns %d acts %d", w, a)
+	}
+	// Pause and resume into slow extrusion (5.8..8.5 mm / 30 s).
+	step("paused", 0, 60)
+	if w, a := step("printing", 0.22, 10*60); w != 0 || a != 0 {
+		t.Fatalf("slow after resume: warns %d acts %d", w, a)
+	}
+	// Now truly stop feeding at slow speed: once the buffer slack (>35 mm) is exhausted, act.
+	feeding = false
+	if _, a := step("printing", 0.4, 5*60); a != 1 {
+		t.Fatalf("real stop at slow speed: acts %d, want 1", a)
+	}
+}

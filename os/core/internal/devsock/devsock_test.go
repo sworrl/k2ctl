@@ -158,6 +158,13 @@ func TestBuildState(t *testing.T) {
 	if len(d) != 1 || d["printProgress"] != 51 {
 		t.Fatalf("diff %v", d)
 	}
+	faultSn := (&backend{}).Snapshot()
+	faultSn["k2core_fault"] = map[string]any{"errcode": 9021, "key": 9021, "value": "Feed watchdog paused the print"}
+	fst := BuildState(faultSn, config.Default().Print)
+	errMap, _ := fst["err"].(map[string]any)
+	if errMap["errcode"] != 9021 || errMap["key"] != 9021 || errMap["value"] != "Feed watchdog paused the print" {
+		t.Fatalf("fault err: %v", fst["err"])
+	}
 }
 
 func TestTimeLeft(t *testing.T) {

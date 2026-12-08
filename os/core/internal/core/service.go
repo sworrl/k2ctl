@@ -96,12 +96,16 @@ type Service struct {
 	tuneHook func(tune string)
 
 	// toolhead and CFS loads (headload.go)
-	headSlot     string    // slot k2core last loaded into the toolhead, "" unknown or empty
-	headSlotAt   time.Time // when it was set
-	opCapture    *[]string // Klipper error lines caught while a load or unload runs
-	gcodeLines   int64     // notify_gcode_response lines seen since start
-	emptyHead    EmptyHead
-	cfsVerifyMax time.Duration // how long a load/unload waits for the toolhead sensor
+	headSlot       string        // slot k2core last loaded into the toolhead, "" unknown or empty
+	headSlotAt     time.Time     // when it was set
+	opCapture      *[]string     // Klipper error lines caught while a load or unload runs
+	gcodeLines     int64         // notify_gcode_response lines seen since start
+	emptyHead      EmptyHead
+	cfsVerifyMax   time.Duration // how long a load/unload waits for the toolhead sensor
+	cancelling     bool          // CANCEL_PRINT is already in flight in Klipper
+	pausedHotendC  float64       // hotend target saved while printing/pausing in case RESUME zeroes it
+	pausedBedC     float64       // bed target saved when safety turns heaters off during a pause
+	pausedChamberC float64       // chamber target saved when safety turns heaters off during a pause
 }
 
 type PrepStatus struct {
@@ -575,6 +579,7 @@ func (s *Service) Tick() {
 	for _, a := range s.mon.Tick(now, sn, busy) {
 		s.doSafety(a, sn)
 	}
+	s.checkPausedHeaters(sn)
 	s.checkCFSMaterials(sn)
 	s.checkLightIdle(now, sn, busy)
 	s.checkUnclog(now, sn)
@@ -681,11 +686,25 @@ func (s *Service) trackJob(sn printer.Snapshot) {
 		s.jobOwner = ""
 	}
 	recheck := ps == "printing" && prev == "paused" && s.emptyHead.Active && !s.cfsOp.Running
-	if !sn.Active() && s.emptyHead.Active {
-		s.log.Printf("empty head: print is %s, the load-and-resume offer for %s is withdrawn", ps, s.emptyHead.Slot)
-		s.emptyHead = EmptyHead{}
+	restoreHotend := float64(0)
+	if ps == "printing" && prev == "paused" && sn.Num("extruder", "target") == 0 && s.pausedHotendC > 0 {
+		restoreHotend = s.pausedHotendC
+	}
+	if !sn.Active() {
+		s.cancelling = false
+		s.pausedHotendC = 0
+		if s.emptyHead.Active {
+			s.log.Printf("empty head: print is %s, the load-and-resume offer for %s is withdrawn", ps, s.emptyHead.Slot)
+			s.emptyHead = EmptyHead{}
+		}
 	}
 	s.mu.Unlock()
+	if restoreHotend > 0 {
+		s.log.Printf("safety: extruder target is 0 C on resume from pause; restoring %.0f C", restoreHotend)
+		ctx, cancel := context.WithTimeout(context.Background(), s.callTimeout())
+		_ = s.gcode(ctx, fmt.Sprintf("M104 S%.0f", restoreHotend))
+		cancel()
+	}
 	if emptyCheck && file != "" {
 		go s.checkEmptyHead(file, false)
 	}
@@ -698,8 +717,15 @@ func (s *Service) trackJob(sn printer.Snapshot) {
 	if ps == "complete" && prev == "printing" && s.cfg.Sound.OnComplete {
 		go s.playOrBeep(s.cfg.Sound.CompleteTune, 0.3)
 	}
-	if ps == "printing" && prev != "printing" && prev != "paused" && prev != "" && s.cfg.Sound.OnStart && s.cfg.Sound.StartTune != "" {
-		go s.playOrBeep(s.cfg.Sound.StartTune, 0)
+	if ps == "printing" && prev != "printing" && prev != "paused" && prev != "" {
+		if !slices.Contains(s.cfg.Print.Skip, prep.StepLight) {
+			if duty, ok := printer.AsFloat(sn.Get("output_pin LED", "value")); !ok || duty <= 0.05 {
+				s.Light(1, -1)
+			}
+		}
+		if s.cfg.Sound.OnStart && s.cfg.Sound.StartTune != "" {
+			go s.playOrBeep(s.cfg.Sound.StartTune, 0)
+		}
 	}
 	if observe && file != "" {
 		go s.observe(file)
@@ -736,6 +762,16 @@ func (s *Service) doSafety(a safety.Action, sn printer.Snapshot) {
 	rec.Printing = sn.PrintState() == "printing"
 	switch a.Kind {
 	case safety.ActHeatersOff:
+		if sn.PrintState() == "paused" {
+			s.mu.Lock()
+			if b := sn.Num("heater_bed", "target"); b > 0 {
+				s.pausedBedC = b
+			}
+			if c := sn.Num("heater_generic chamber_heater", "target"); c > 0 {
+				s.pausedChamberC = c
+			}
+			s.mu.Unlock()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		err := s.gcode(ctx, prep.HeatersOff)
 		cancel()
@@ -756,6 +792,57 @@ func (s *Service) doSafety(a safety.Action, sn printer.Snapshot) {
 		}
 	}
 	s.addFault(rec)
+}
+
+// checkPausedHeaters restores the bed and chamber targets saved when safety turned heaters
+// off during a long pause once a resume begins (Klipper's RESUME macro reheats the nozzle
+// with M109 while still "paused", or transitions straight to "printing", without restoring
+// heater_bed).
+func (s *Service) checkPausedHeaters(sn printer.Snapshot) {
+	ps := sn.PrintState()
+	if !sn.Active() {
+		s.mu.Lock()
+		s.pausedHotendC, s.pausedBedC, s.pausedChamberC = 0, 0, 0
+		s.mu.Unlock()
+		return
+	}
+	if ps == "printing" {
+		if t := sn.Num("extruder", "target"); t >= 170 {
+			s.mu.Lock()
+			s.pausedHotendC = t
+			s.mu.Unlock()
+		}
+	} else if ps == "paused" {
+		if t := sn.Num("gcode_macro PRINTER_PARAM", "hotend_temp"); t >= 170 {
+			s.mu.Lock()
+			s.pausedHotendC = t
+			s.mu.Unlock()
+		}
+	}
+	resuming := ps == "printing" || (ps == "paused" && sn.Num("extruder", "target") > 0)
+	if !resuming {
+		return
+	}
+	s.restorePausedHeaters(sn)
+}
+
+func (s *Service) restorePausedHeaters(sn printer.Snapshot) {
+	s.mu.Lock()
+	bedC, chamberC := s.pausedBedC, s.pausedChamberC
+	s.pausedBedC, s.pausedChamberC = 0, 0
+	s.mu.Unlock()
+	if bedC > 0 && sn.Num("heater_bed", "target") == 0 {
+		s.log.Printf("safety: restoring bed target %.0f C on resume after paused heater timeout", bedC)
+		ctx, cancel := context.WithTimeout(context.Background(), s.callTimeout())
+		_ = s.gcode(ctx, fmt.Sprintf("M140 S%.0f", bedC))
+		cancel()
+	}
+	if chamberC > 0 && sn.Num("heater_generic chamber_heater", "target") == 0 {
+		s.log.Printf("safety: restoring chamber target %.0f C on resume after paused heater timeout", chamberC)
+		ctx, cancel := context.WithTimeout(context.Background(), s.callTimeout())
+		_ = s.gcode(ctx, fmt.Sprintf("M141 S%.0f", chamberC))
+		cancel()
+	}
 }
 
 func (s *Service) checkWaits(now time.Time, sn printer.Snapshot) {
@@ -836,7 +923,7 @@ func (s *Service) observe(file string) {
 // Confirm queues an action until the screen accepts it, or runs it now when confirms are off.
 func (s *Service) Confirm(action, from string, run func(ctx context.Context) error) error {
 	if !s.cfg.DevSock.RequireConfirm {
-		ctx, cancel := context.WithTimeout(context.Background(), s.callTimeout())
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 		return run(ctx)
 	}
@@ -1023,6 +1110,22 @@ func (d devBackend) Snapshot() printer.Snapshot {
 			"elapsed":  elapsed,
 		}
 	}
+	if active := d.s.faults.Active(); len(active) > 0 {
+		f := active[len(active)-1]
+		key := f.Code
+		if f.Code >= 2000 && f.Code < 9000 {
+			key = f.Code - 2000
+		}
+		msg := f.Message
+		if f.RawMsg != "" && !strings.Contains(msg, f.RawMsg) {
+			msg = msg + " (" + f.RawMsg + ")"
+		}
+		sn["k2core_fault"] = map[string]any{
+			"errcode": f.Code,
+			"key":     key,
+			"value":   msg,
+		}
+	}
 	return sn
 }
 func (d devBackend) Script(ctx context.Context, g string) error {
@@ -1032,6 +1135,9 @@ func (d devBackend) Moonraker(ctx context.Context, m string, p any, out any) err
 	if m == "printer.print.cancel" {
 		_, err := d.s.mPrintCancel(ctx, nil)
 		return err
+	}
+	if m == "printer.print.resume" {
+		d.s.restorePausedHeaters(d.s.st.Snapshot())
 	}
 	return d.s.mr.Call(ctx, m, p, out)
 }

@@ -878,11 +878,64 @@ func fmtAny(v any) string {
 
 // ---- detectors ----
 
+const (
+	// cfsBufferMM is one CFS buffer refill stroke (~28 mm on the K2, with margin): the wheel
+	// stands still between bursts while the extruder draws this much slack from the buffer.
+	cfsBufferMM = 35.0
+	// cfsWheelWindowMM is the minimum commanded filament a CFS wheel window spans once enough
+	// history exists, so slow extrusion (e.g. 5..18 mm over 30 s) covers about two buffer
+	// refill cycles instead of falling between two bursts.
+	cfsWheelWindowMM = 60.0
+)
+
+// wheelWindowStart widens the window start backwards in e.samples when cmd is under
+// cfsWheelWindowMM, so slow extrusion spans at least cfsWheelWindowMM once available.
+func (e *Engine) wheelWindowStart(a, b Sample, cmd float64) (Sample, float64) {
+	if cmd >= cfsWheelWindowMM {
+		return a, cmd
+	}
+	best := a
+	for i := len(e.samples) - 1; i >= 0; i-- {
+		s := e.samples[i]
+		if s.T.After(a.T) || !s.BoxEnable || len(s.Wheels) == 0 {
+			continue
+		}
+		best = s
+		if c := e.commanded(s, b); c >= cfsWheelWindowMM {
+			return s, c
+		}
+	}
+	return best, e.commanded(best, b)
+}
+
+// wheelSinceMoveMM returns the commanded mm since unit id's wheel last changed value in
+// e.samples (or since the earliest sample with unit id's wheel if it has not changed).
+func (e *Engine) wheelSinceMoveMM(id int, b Sample) float64 {
+	wNow, ok := b.Wheels[id]
+	if !ok || len(e.samples) == 0 {
+		return 0
+	}
+	ref := b
+	for i := len(e.samples) - 1; i >= 0; i-- {
+		s := e.samples[i]
+		w, has := s.Wheels[id]
+		if !has {
+			continue
+		}
+		ref = s
+		if w != wNow {
+			break
+		}
+	}
+	return e.commanded(ref, b)
+}
+
 // dWheel is D1: the active CFS unit's measuring wheel against commanded mm.
 func (e *Engine) dWheel(a, b Sample, cmd float64) Out {
 	if !b.BoxEnable || len(b.Wheels) == 0 {
 		return Out{Note: "CFS not feeding (box.enable 0 or no wheel)"}
 	}
+	a, cmd = e.wheelWindowStart(a, b, cmd)
 	moved := map[int]float64{}
 	for id, w1 := range b.Wheels {
 		w0, ok := a.Wheels[id]
@@ -893,7 +946,7 @@ func (e *Engine) dWheel(a, b Sample, cmd float64) Out {
 			moved[id] = d
 		}
 	}
-	enough := cmd >= 2*e.cfg.MinCommandedMM
+	enough := cmd >= max(2*e.cfg.MinCommandedMM, cfsBufferMM)
 	cal := func(id int) *scaleCal {
 		if e.wheel[id] == nil {
 			e.wheel[id] = &scaleCal{}
@@ -941,10 +994,20 @@ func (e *Engine) dWheel(a, b Sample, cmd float64) Out {
 		}
 		return Out{Available: true, Calibrated: c.calibrated, Note: fmt.Sprintf("unit T%d calibrating", id)}
 	}
+	sinceMove := e.wheelSinceMoveMM(id, b)
+	if d == 0 && sinceMove < cfsBufferMM {
+		return Out{Available: true, Calibrated: true,
+			Note: fmt.Sprintf("unit T%d buffer slack (%.1f/%.0f mm)", id, sinceMove, cfsBufferMM)}
+	}
 	n := d / (c.scale * cmd)
 	c.refine(d / cmd)
+	ev := ratioEvidence(n)
+	if ev > 0 && sinceMove < cfsBufferMM {
+		return Out{Available: true, Calibrated: true,
+			Note: fmt.Sprintf("unit T%d ratio %.2f (within buffer %.1f/%.0f mm)", id, n, sinceMove, cfsBufferMM)}
+	}
 	conf := math.Max(0.5, math.Min(1, cmd/(2*e.cfg.MinCommandedMM)))
-	return Out{Available: true, Calibrated: true, E: ratioEvidence(n), C: conf,
+	return Out{Available: true, Calibrated: true, E: ev, C: conf,
 		Note: fmt.Sprintf("unit T%d ratio %.2f", id, n)}
 }
 

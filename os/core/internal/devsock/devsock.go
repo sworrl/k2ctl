@@ -6,7 +6,9 @@
 package devsock
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -128,10 +130,12 @@ func (s *Server) SetModelVersion(v string) {
 	}
 }
 
-// state is BuildState plus the per-server keys (modelVersion).
+// state is BuildState plus the per-server keys (modelVersion, boxsInfo).
 func (s *Server) state() map[string]any {
-	st := buildState(s.b.Snapshot(), s.print, &s.eta)
+	sn := s.b.Snapshot()
+	st := buildState(sn, s.print, &s.eta)
 	st["modelVersion"] = s.modelVersion
+	st["boxsInfo"] = BoxsInfo(sn)
 	return st
 }
 
@@ -142,6 +146,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/upload", s.handleUpload)
 	mux.HandleFunc("/upload/", s.handleUpload)
 	mux.HandleFunc("/downloads/gcode/", s.handleGcode)
+	mux.HandleFunc("/downloads/humbnail/", s.handleImage)
+	mux.HandleFunc("/downloads/original/", s.handleImage)
 	return s.lanOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if websocket.IsWebSocketUpgrade(r) {
 			s.serveWS(w, r)
@@ -354,6 +360,107 @@ func (s *Server) handleGcode(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	io.Copy(w, f)
+}
+
+func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.NotFound(w, r)
+		return
+	}
+	sub := "humbnail"
+	name := strings.TrimPrefix(r.URL.Path, "/downloads/humbnail/")
+	if strings.HasPrefix(r.URL.Path, "/downloads/original/") {
+		sub = "original"
+		name = strings.TrimPrefix(r.URL.Path, "/downloads/original/")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") ||
+		strings.ContainsAny(name, "/\\\x00'\"\n\r") || !strings.HasSuffix(strings.ToLower(name), ".png") {
+		http.NotFound(w, r)
+		return
+	}
+	base := name[:len(name)-4]
+	if base == "current_print_image" {
+		if fn := s.b.Snapshot().Filename(); fn != "" {
+			base = strings.TrimSuffix(filepath.Base(fn), filepath.Ext(fn))
+		} else if ents, err := os.ReadDir(s.gcodes); err == nil {
+			var newest string
+			var newestMod time.Time
+			for _, e := range ents {
+				if e.IsDir() {
+					continue
+				}
+				if _, ok := SafeName(e.Name()); !ok {
+					continue
+				}
+				if fi, err := e.Info(); err == nil && fi.ModTime().After(newestMod) {
+					newestMod = fi.ModTime()
+					newest = e.Name()
+				}
+			}
+			if newest != "" {
+				base = strings.TrimSuffix(newest, filepath.Ext(newest))
+			}
+		}
+	} else {
+		for _, dir := range []string{
+			filepath.Join("/mnt/UDISK/creality/local_gcode", sub),
+			"/mnt/UDISK/creality/local_gcode/humbnail",
+			"/mnt/UDISK/creality/local_gcode/original",
+		} {
+			if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil && len(b) > 0 {
+				w.Header().Set("Content-Type", "image/png")
+				w.Write(b)
+				return
+			}
+		}
+	}
+	for _, ext := range []string{".gcode", ".gco", ".g"} {
+		if png := extractGcodePNG(filepath.Join(s.gcodes, base+ext)); len(png) > 0 {
+			w.Header().Set("Content-Type", "image/png")
+			w.Write(png)
+			return
+		}
+	}
+	http.NotFound(w, r)
+}
+
+func extractGcodePNG(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	buf := make([]byte, 256*1024)
+	n, _ := f.Read(buf)
+	if n <= 0 {
+		return nil
+	}
+	lines := strings.Split(string(buf[:n]), "\n")
+	var best []byte
+	var cur bytes.Buffer
+	inThumb := false
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "; thumbnail begin") {
+			cur.Reset()
+			inThumb = true
+			continue
+		}
+		if strings.HasPrefix(line, "; thumbnail end") {
+			if inThumb {
+				if dec, err := base64.StdEncoding.DecodeString(cur.String()); err == nil && len(dec) > len(best) {
+					best = dec
+				}
+			}
+			inThumb = false
+			continue
+		}
+		if inThumb && strings.HasPrefix(line, ";") {
+			cur.WriteString(strings.TrimSpace(line[1:]))
+		}
+	}
+	return best
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
@@ -747,6 +854,10 @@ func buildState(sn printer.Snapshot, pc config.PrintConfig, cd *Countdown) map[s
 		cfsConnect = 1
 	}
 	chamber := sn.Num("temperature_sensor chamber_temp", "temperature")
+	targetBox := int(sn.Num("heater_generic chamber_heater", "target"))
+	if targetBox == 0 {
+		targetBox = int(sn.Num("temperature_fan chamber_fan", "target"))
+	}
 	st := map[string]any{
 		"state":            DeviceState(ps),
 		"deviceState":      busy(ps),
@@ -764,7 +875,7 @@ func buildState(sn printer.Snapshot, pc config.PrintConfig, cd *Countdown) map[s
 		"targetBedTemp0":   int(sn.Num("heater_bed", "target")),
 		"maxBedTemp":       int(pc.MaxBedC),
 		"boxTemp":          int(math.Round(chamber)),
-		"targetBoxTemp":    int(sn.Num("heater_generic chamber_heater", "target")),
+		"targetBoxTemp":    targetBox,
 		"maxBoxTemp":       int(pc.MaxChamberC),
 		"lightSw":          light,
 		"curFeedratePct":   int(math.Round(nz(sn.Num("gcode_move", "speed_factor"), 1) * 100)),
@@ -774,7 +885,7 @@ func buildState(sn printer.Snapshot, pc config.PrintConfig, cd *Countdown) map[s
 		"model":            "F021",
 		"hostname":         host,
 		"webrtcSupport":    1,
-		"err":              map[string]any{"errcode": 0, "key": 0, "value": ""},
+		"err":              buildErr(sn),
 	}
 	// The pin value is the duty after the firmware fan curve, not the requested percent.
 	for _, f := range fans {
@@ -786,6 +897,17 @@ func buildState(sn printer.Snapshot, pc config.PrintConfig, cd *Countdown) map[s
 		}
 	}
 	return st
+}
+
+func buildErr(sn printer.Snapshot) map[string]any {
+	if f, ok := sn["k2core_fault"]; ok {
+		if code, ok := printer.AsFloat(f["errcode"]); ok && code > 0 {
+			key, _ := printer.AsFloat(f["key"])
+			val, _ := f["value"].(string)
+			return map[string]any{"errcode": int(code), "key": int(key), "value": val}
+		}
+	}
+	return map[string]any{"errcode": 0, "key": 0, "value": ""}
 }
 
 func nz(v, def float64) float64 {
@@ -874,6 +996,8 @@ func (s *Server) get(ctx context.Context, key string) map[string]any {
 		return s.history(ctx)
 	case "reqGcodeFile", "reqGcodeList":
 		return s.files(ctx)
+	case "reqElapseVideoList":
+		return map[string]any{"elapseVideoList": []any{}}
 	case "reqMaterials":
 		return materials()
 	case "getToken":
@@ -913,10 +1037,14 @@ func (s *Server) history(ctx context.Context) map[string]any {
 		if j.Status == "completed" {
 			finish = 1
 		}
+		thumb := ""
+		if base := strings.TrimSuffix(filepath.Base(j.Filename), filepath.Ext(j.Filename)); base != "" {
+			thumb = "/mnt/UDISK/creality/local_gcode/humbnail/" + base + ".png"
+		}
 		list = append(list, map[string]any{
 			"id": i + 1, "filename": j.Filename, "size": 0, "ctime": int64(j.StartTime),
 			"starttime": int64(j.StartTime), "startway": 0, "usagetime": int64(j.PrintDuration),
-			"usagematerial": j.FilamentUsed, "printfinish": finish, "thumbnail": "", "filemd5": "",
+			"usagematerial": j.FilamentUsed, "printfinish": finish, "thumbnail": thumb, "filemd5": "",
 			"ismulticolor": 0, "iswaitbedsteady": 0,
 			"dateTime": time.Unix(int64(j.StartTime), 0).Format("2006-01-02 15:04:05"),
 		})
@@ -939,12 +1067,167 @@ func (s *Server) files(ctx context.Context) map[string]any {
 	sort.SliceStable(res, func(i, j int) bool { return res[i].Modified > res[j].Modified })
 	list := []map[string]any{}
 	for _, f := range res {
+		name, ok := SafeName(f.Path)
+		if !ok {
+			continue
+		}
+		base := strings.TrimSuffix(name, filepath.Ext(name))
+		fullPath := filepath.Join(s.gcodes, name)
+		meta := parseGcodeMeta(fullPath)
 		list = append(list, map[string]any{
-			"name": filepath.Base(f.Path), "path": filepath.Join(s.gcodes, f.Path), "type": 1,
-			"file_size": f.Size, "create_time": int64(f.Modified),
+			"name":                      name,
+			"path":                      fullPath,
+			"type":                      1,
+			"custom_types":              1,
+			"file_size":                 f.Size,
+			"create_time":               int64(f.Modified),
+			"thumbnail":                 "/mnt/UDISK/creality/local_gcode/humbnail/" + base + ".png",
+			"preview":                   "/mnt/UDISK/creality/local_gcode/original/" + base + ".png",
+			"timeCost":                  meta.timeCost,
+			"consumables":               meta.consumables,
+			"floorHeight":               meta.floorHeight,
+			"material":                  meta.material,
+			"materialColors":            meta.materialColors,
+			"materialUsed":              meta.materialUsed,
+			"filamentWeight":            meta.filamentWeight,
+			"nozzle_diameter_from_file": meta.nozzleDiameter,
 		})
 	}
 	return map[string]any{"retGcodeFileInfo2": list}
+}
+
+type gcodeMeta struct {
+	timeCost       int
+	consumables    float64
+	floorHeight    int
+	material       string
+	materialColors []string
+	materialUsed   []float64
+	filamentWeight float64
+	nozzleDiameter string
+}
+
+func parseGcodeMeta(path string) gcodeMeta {
+	m := gcodeMeta{
+		floorHeight:    20,
+		material:       "PLA",
+		materialColors: []string{},
+		materialUsed:   []float64{},
+		nozzleDiameter: "0.40",
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return m
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() <= 0 {
+		return m
+	}
+	head := make([]byte, 64*1024)
+	hn, _ := f.Read(head)
+	tailSize := int64(64 * 1024)
+	if fi.Size() < tailSize {
+		tailSize = fi.Size()
+	}
+	tail := make([]byte, tailSize)
+	tn, _ := f.ReadAt(tail, fi.Size()-tailSize)
+	for _, chunk := range []string{string(head[:hn]), string(tail[:tn])} {
+		for _, line := range strings.Split(chunk, "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, ";") {
+				continue
+			}
+			kv := strings.SplitN(strings.TrimSpace(line[1:]), "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k, v := strings.TrimSpace(kv[0]), strings.TrimSpace(kv[1])
+			switch k {
+			case "estimated printing time (normal mode)":
+				if s := parseDurationSec(v); s > 0 {
+					m.timeCost = s
+				}
+			case "filament used [mm]":
+				var sum float64
+				var used []float64
+				for _, p := range strings.Split(v, ",") {
+					if fv, err := strconv.ParseFloat(strings.TrimSpace(p), 64); err == nil && fv > 0 {
+						sum += fv
+						used = append(used, fv)
+					}
+				}
+				if sum > 0 {
+					m.consumables = sum
+					m.materialUsed = used
+				}
+			case "filament used [g]":
+				var sum float64
+				for _, p := range strings.Split(v, ",") {
+					if fv, err := strconv.ParseFloat(strings.TrimSpace(p), 64); err == nil && fv > 0 {
+						sum += fv
+					}
+				}
+				if sum > 0 {
+					m.filamentWeight = sum
+				}
+			case "layer_height":
+				if fv, err := strconv.ParseFloat(v, 64); err == nil && fv > 0 {
+					m.floorHeight = int(math.Round(fv * 100))
+				}
+			case "filament_type":
+				for _, p := range strings.Split(v, ";") {
+					if p = strings.TrimSpace(p); p != "" {
+						m.material = p
+						break
+					}
+				}
+			case "filament_colour":
+				var cols []string
+				for _, p := range strings.Split(v, ";") {
+					if p = strings.TrimSpace(p); strings.HasPrefix(p, "#") {
+						cols = append(cols, p)
+					}
+				}
+				if len(cols) > 0 {
+					m.materialColors = cols
+				}
+			case "nozzle_diameter":
+				for _, p := range strings.Split(v, ";") {
+					if fv, err := strconv.ParseFloat(strings.TrimSpace(p), 64); err == nil && fv > 0 {
+						m.nozzleDiameter = fmt.Sprintf("%.2f", fv)
+						break
+					}
+				}
+			}
+		}
+	}
+	return m
+}
+
+func parseDurationSec(s string) int {
+	total := 0
+	for _, tok := range strings.Fields(s) {
+		n := len(tok)
+		if n < 2 {
+			continue
+		}
+		v, err := strconv.Atoi(tok[:n-1])
+		if err != nil {
+			continue
+		}
+		switch tok[n-1] {
+		case 'd':
+			total += v * 86400
+		case 'h':
+			total += v * 3600
+		case 'm':
+			total += v * 60
+		case 's':
+			total += v
+		}
+	}
+	return total
 }
 
 // lightValue reads lightSw: 0 or 1 as stock sends it (fade with the default ramp), or the
@@ -1064,7 +1347,7 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 	if refusedSet[key] {
 		return fmt.Errorf("never allowed")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
 	defer cancel()
 	from := "devsock " + c.from
 	switch key {
@@ -1136,13 +1419,27 @@ func (s *Server) set(ctx context.Context, c *client, key string, raw json.RawMes
 		if err != nil {
 			return err
 		}
-		return s.b.CFSAction(ctx, box, slot, action)
+		if err := s.b.CFSAction(ctx, box, slot, action); err != nil {
+			return err
+		}
+		go func() {
+			time.Sleep(time.Second)
+			s.broadcast(map[string]any{"boxsInfo": BoxsInfo(s.b.Snapshot())})
+		}()
+		return nil
 	case "refreshBox":
 		box, slot, err := parseRefreshBox(raw)
 		if err != nil {
 			return err
 		}
-		return s.b.CFSAction(ctx, box, slot, "refresh")
+		if err := s.b.CFSAction(ctx, box, slot, "refresh"); err != nil {
+			return err
+		}
+		go func() {
+			time.Sleep(time.Second)
+			s.broadcast(map[string]any{"boxsInfo": BoxsInfo(s.b.Snapshot())})
+		}()
+		return nil
 	case "pause":
 		v, err := intValue(raw)
 		if err != nil {

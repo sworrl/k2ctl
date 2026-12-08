@@ -270,16 +270,17 @@ func (e prepExec) Op(ctx context.Context, op string, args map[string]any) error 
 	switch op {
 	case prep.OpLoadSlot:
 		slot, _ := args["slot"].(string)
-		return e.s.loadSlotOp(ctx, slot)
+		fileLoadsTool, _ := args["file_loads_tool"].(bool)
+		return e.s.loadSlotOp(ctx, slot, fileLoadsTool)
 	}
 	return fmt.Errorf("unknown operation %q", op)
 }
 
-// loadSlotOp makes sure the toolhead holds slot before the print starts. Empty head: clear any
-// box error, load slot. Filament in the head: nothing when k2core loaded slot itself; unload
-// and load when k2core loaded a different slot; trusted (and logged) when k2core does not
-// know what it is.
-func (s *Service) loadSlotOp(ctx context.Context, slot string) error {
+// loadSlotOp makes sure the toolhead holds slot before the print starts (or, when the file
+// selects its own T<n> after START_PRINT before extruding, leaves the nozzle empty for clean
+// 140 °C strain-gauge Z probing so the file's T<n> loads slot at print temp right before the
+// prime line).
+func (s *Service) loadSlotOp(ctx context.Context, slot string, fileLoadsTool bool) error {
 	if _, _, ok := cfs.ParseSlot(slot); !ok {
 		return fmt.Errorf("bad slot %q", slot)
 	}
@@ -300,11 +301,19 @@ func (s *Service) loadSlotOp(ctx context.Context, slot string) error {
 		case cur == "rack":
 			return fmt.Errorf("the toolhead holds the external spool's filament, but the job needs CFS slot %s: unload it (k2core_cfs_action unload box 0) and pull it out first", slot)
 		}
+		if fileLoadsTool {
+			s.log.Printf("load_slot: the toolhead holds %s, the job needs %s and selects its own tool: unloading %s so T<n> loads %s after START_PRINT", cur, slot, cur, slot)
+			return s.prepCFS(ctx, "unload", cur, []string{boxErrorClear, "BOX_QUIT_MATERIAL"})
+		}
 		s.log.Printf("load_slot: the toolhead holds %s, the job needs %s: unload, then load", cur, slot)
 		if err := s.prepCFS(ctx, "unload", cur, []string{boxErrorClear, "BOX_QUIT_MATERIAL"}); err != nil {
 			return err
 		}
 	} else {
+		if fileLoadsTool {
+			s.log.Printf("load_slot: the toolhead is empty and the file selects its own tool before extruding; leaving empty for START_PRINT Z-homing so T<n> loads %s", slot)
+			return nil
+		}
 		s.log.Printf("load_slot: the toolhead is empty, loading %s", slot)
 	}
 	steps := cfsLoadSteps(slot)
@@ -485,6 +494,17 @@ func (s *Service) mPrintLoadResume(ctx context.Context, raw json.RawMessage) (an
 		return nil, moon.Errf(409, "the toolhead filament sensor reports nothing; load by hand and resume")
 	}
 	target := sn.Num("extruder", "target")
+	if target < 170 {
+		if pt := sn.Num("gcode_macro PRINTER_PARAM", "hotend_temp"); pt >= 170 {
+			target = pt
+		} else {
+			s.mu.Lock()
+			if s.pausedHotendC >= 170 {
+				target = s.pausedHotendC
+			}
+			s.mu.Unlock()
+		}
+	}
 	resume := func(rctx context.Context) error {
 		s.mu.Lock()
 		s.emptyHead.Stage = "resuming"
@@ -548,15 +568,28 @@ func (s *Service) cancelPrint(ctx context.Context, ps string) (map[string]any, e
 	if s.cancelCFSOp() == nil {
 		s.log.Printf("print cancel: stopped the running load first")
 	}
+	res := map[string]any{"cancelled": true, "what": "print", "state": ps,
+		"heaters_off_after_s": s.cfg.Safety.HeatersOffAfterCancelS}
+	s.mu.Lock()
+	if s.cancelling {
+		s.mu.Unlock()
+		res["pending"] = true
+		s.log.Printf("print cancel: CANCEL_PRINT is already running in Klipper; ignoring duplicate cancel request")
+		return res, nil
+	}
+	s.cancelling = true
+	s.mu.Unlock()
 	s.log.Printf("print cancel: cancelling the %s print %s", ps, s.st.Snapshot().Filename())
 	done := make(chan error, 1)
 	go func() {
 		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		done <- s.printAction(cctx, "cancel")
+		err := s.printAction(cctx, "cancel")
+		s.mu.Lock()
+		s.cancelling = false
+		s.mu.Unlock()
+		done <- err
 	}()
-	res := map[string]any{"cancelled": true, "what": "print", "state": ps,
-		"heaters_off_after_s": s.cfg.Safety.HeatersOffAfterCancelS}
 	select {
 	case err := <-done:
 		if err != nil {
