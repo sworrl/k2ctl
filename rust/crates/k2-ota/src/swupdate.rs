@@ -86,7 +86,11 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub trait SystemOps: Send + Sync {
     fn fw_printenv<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<String>>;
     fn fw_setenv<'a>(&'a self, key: &'a str, val: &'a str) -> BoxFuture<'a, Result<()>>;
-    fn swupdate_check<'a>(&'a self, img_path: &'a Path) -> BoxFuture<'a, Result<()>>;
+    fn swupdate_check<'a>(
+        &'a self,
+        img_path: &'a Path,
+        selection: &'a str,
+    ) -> BoxFuture<'a, Result<()>>;
     fn swupdate_apply<'a>(
         &'a self,
         img_path: &'a Path,
@@ -151,14 +155,21 @@ impl SystemOps for LiveSystemOps {
         })
     }
 
-    fn swupdate_check<'a>(&'a self, img_path: &'a Path) -> BoxFuture<'a, Result<()>> {
+    fn swupdate_check<'a>(
+        &'a self,
+        img_path: &'a Path,
+        selection: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let path = img_path.to_path_buf();
+            let sel = selection.to_string();
             tokio::task::spawn_blocking(move || {
                 let out = Command::new("swupdate")
                     .arg("-c")
                     .arg("-i")
                     .arg(&path)
+                    .arg("-e")
+                    .arg(&sel)
                     .output()?;
                 if !out.status.success() {
                     return Err(OtaError::CommandFailed(format!(
@@ -315,8 +326,8 @@ pub async fn apply_image(
     let to_slot = from_slot.other();
     let selection = from_slot.swupdate_selection();
 
-    // 3. Dry-run image verification via swupdate -c -i.
-    ops.swupdate_check(img_path).await?;
+    // 3. Dry-run image verification via swupdate -c -i ... -e <selection>.
+    ops.swupdate_check(img_path, selection).await?;
 
     // 4. Write the image to the inactive slot via swupdate.
     ops.swupdate_apply(img_path, selection).await?;

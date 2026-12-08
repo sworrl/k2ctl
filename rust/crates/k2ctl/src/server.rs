@@ -1039,7 +1039,11 @@ mod tests {
         fn fw_setenv<'a>(&'a self, _k: &'a str, _v: &'a str) -> BoxFuture<'a, k2_ota::Result<()>> {
             Box::pin(async { Ok(()) })
         }
-        fn swupdate_check<'a>(&'a self, _img: &'a Path) -> BoxFuture<'a, k2_ota::Result<()>> {
+        fn swupdate_check<'a>(
+            &'a self,
+            _img: &'a Path,
+            _sel: &'a str,
+        ) -> BoxFuture<'a, k2_ota::Result<()>> {
             Box::pin(async { Ok(()) })
         }
         fn swupdate_apply<'a>(

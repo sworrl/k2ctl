@@ -228,7 +228,11 @@ mod tests {
             })
         }
 
-        fn swupdate_check<'a>(&'a self, _img_path: &'a Path) -> BoxFuture<'a, Result<()>> {
+        fn swupdate_check<'a>(
+            &'a self,
+            _img_path: &'a Path,
+            _selection: &'a str,
+        ) -> BoxFuture<'a, Result<()>> {
             Box::pin(async move {
                 let g = self.inner.lock().unwrap();
                 if g.check_should_fail {
