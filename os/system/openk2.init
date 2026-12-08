@@ -7,7 +7,16 @@ STOP=10
 USE_PROCD=1
 
 OPENK2_DIR=/mnt/UDISK/openk2
+OPENK2_ROM_BIN=/usr/lib/openk2/bin
 OPENK2_BIN=$OPENK2_DIR/bin
+
+resolve_openk2_bin() {
+    if [ -x "$OPENK2_ROM_BIN/openk2" ]; then
+        OPENK2_BIN=$OPENK2_ROM_BIN
+    else
+        OPENK2_BIN=$OPENK2_DIR/bin
+    fi
+}
 
 add_daemon() {
     name=$1
@@ -23,8 +32,9 @@ add_daemon() {
 }
 
 start_service() {
-    # /mnt/UDISK mounts late at boot. Wait for it, like k2ctl does.
-    for i in $(seq 1 60); do [ -x "$OPENK2_BIN/openk2" ] && break; sleep 2; done
+    # /mnt/UDISK mounts late at boot. Wait for it, even when binaries live in /usr/lib/openk2/bin.
+    for i in $(seq 1 60); do [ -d "$OPENK2_DIR" ] && break; sleep 2; done
+    resolve_openk2_bin
     [ -x "$OPENK2_BIN/openk2" ] || { echo "openk2: $OPENK2_BIN/openk2 not found" >&2; return 1; }
     mode=stock
     [ -f "$OPENK2_DIR/state/mode" ] && read -r mode < "$OPENK2_DIR/state/mode"
@@ -41,4 +51,7 @@ start_service() {
     add_daemon k2screen $OPENK2_K2SCREEN_ARGS
     # shellcheck disable=SC2086
     add_daemon k2cam $OPENK2_K2CAM_ARGS
+
+    # Verify OTA boot health after daemons and Klipper finish coming up.
+    (sleep 35; "$OPENK2_BIN/openk2" ota verify-boot) >/tmp/openk2-ota-verify.log 2>&1 &
 }

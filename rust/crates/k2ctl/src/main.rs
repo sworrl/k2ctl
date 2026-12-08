@@ -45,6 +45,8 @@ struct Cli {
     k2cam: String,
     #[arg(long, default_value = "/mnt/UDISK/k2ctl")]
     data_dir: PathBuf,
+    #[arg(long)]
+    profiles: Option<PathBuf>,
     #[arg(long, default_value = DEFAULT_STATE_DIR)]
     ota_state_dir: PathBuf,
     #[arg(long, default_value = DEFAULT_OTA_DIR)]
@@ -62,7 +64,10 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
+    let raw_args: Vec<String> = std::env::args().collect();
+    let cli = Cli::parse_from(normalize_legacy_args(raw_args));
+    let listen_addr = normalize_listen_addr(&cli.listen);
+    let tls_listen_addr = cli.tls_listen.as_deref().map(normalize_listen_addr);
     std::fs::create_dir_all(&cli.data_dir)?;
 
     let moon_http_url = ws_to_http(&cli.moonraker);
@@ -74,7 +79,11 @@ async fn main() -> Result<()> {
     });
     let state_store = Arc::new(StateStore::new());
 
-    let catalog = Catalog::load(cli.data_dir.join("profiles.json"))?;
+    let profiles_path = cli
+        .profiles
+        .clone()
+        .unwrap_or_else(|| cli.data_dir.join("profiles.json"));
+    let catalog = Catalog::load(profiles_path)?;
     let bays = BayStore::load(cli.data_dir.join("bays.json"))?;
     let jobs = JobStore::load(cli.data_dir.join("jobs.json"))?;
     let share = ShareStore::load(cli.data_dir.join("share.json"))?;
@@ -108,7 +117,6 @@ async fn main() -> Result<()> {
 
     let state = AppState {
         moon: Arc::clone(&moon),
-        moon_http_url,
         k2cam_base: cli.k2cam.clone(),
         http,
         catalog,
@@ -278,10 +286,10 @@ async fn main() -> Result<()> {
     });
 
     let router = build_router(state.clone());
-    let http_listener = TcpListener::bind(&cli.listen).await?;
-    tracing::info!("k2ctl listening on http://{}", cli.listen);
+    let http_listener = TcpListener::bind(&listen_addr).await?;
+    tracing::info!("k2ctl listening on http://{}", listen_addr);
 
-    if let Some(tls_addr) = &cli.tls_listen {
+    if let Some(tls_addr) = &tls_listen_addr {
         if cli.tls_cert.exists() && cli.tls_key.exists() {
             match load_tls_acceptor(&cli.tls_cert, &cli.tls_key) {
                 Ok(acceptor) => {
@@ -355,5 +363,82 @@ async fn subscribe_objects(moon: &Arc<MoonrakerClient>, store: &Arc<StateStore>)
         if let Some(status) = res.get("status").and_then(|v| v.as_object()) {
             store.merge(status);
         }
+    }
+}
+
+fn normalize_legacy_args<I>(args: I) -> Vec<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    const LEGACY_FLAGS: &[&str] = &[
+        "listen",
+        "profiles",
+        "tls-listen",
+        "tls-cert",
+        "tls-key",
+        "moonraker",
+        "k2cam",
+        "data-dir",
+        "ota-state-dir",
+        "ota-dir",
+        "gcodes-dir",
+        "version",
+    ];
+    args.into_iter()
+        .enumerate()
+        .map(|(idx, arg)| {
+            if idx == 0 || !arg.starts_with('-') || arg.starts_with("--") {
+                return arg;
+            }
+            let body = &arg[1..];
+            let name = body.split('=').next().unwrap_or(body);
+            if LEGACY_FLAGS.contains(&name) {
+                format!("--{body}")
+            } else {
+                arg
+            }
+        })
+        .collect()
+}
+
+fn normalize_listen_addr(addr: &str) -> String {
+    let t = addr.trim();
+    if t.starts_with(':') {
+        format!("0.0.0.0{t}")
+    } else {
+        t.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_go_flags_and_colon_addrs() {
+        let args = normalize_legacy_args([
+            "k2ctl".into(),
+            "-listen".into(),
+            ":8085".into(),
+            "-profiles".into(),
+            "/mnt/UDISK/k2ctl/profiles.json".into(),
+            "-tls-listen".into(),
+            ":443".into(),
+            "-tls-cert=/mnt/UDISK/k2ctl/tls/fullchain.pem".into(),
+        ]);
+        let cli = Cli::try_parse_from(args).unwrap();
+        assert_eq!(normalize_listen_addr(&cli.listen), "0.0.0.0:8085");
+        assert_eq!(
+            cli.profiles.unwrap(),
+            PathBuf::from("/mnt/UDISK/k2ctl/profiles.json")
+        );
+        assert_eq!(
+            cli.tls_listen.as_deref().map(normalize_listen_addr).as_deref(),
+            Some("0.0.0.0:443")
+        );
+        assert_eq!(
+            cli.tls_cert,
+            PathBuf::from("/mnt/UDISK/k2ctl/tls/fullchain.pem")
+        );
     }
 }

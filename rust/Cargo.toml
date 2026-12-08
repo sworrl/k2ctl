@@ -6,6 +6,10 @@ members = [
     "crates/k2core",
     "crates/k2cam",
     "crates/k2ctl",
+    "crates/k2eye",
+    "crates/k2screen",
+    "crates/k2share",
+    "crates/k2tray",
     "crates/openk2",
 ]
 

@@ -33,7 +33,6 @@ struct WebAssets;
 #[derive(Clone)]
 pub struct AppState {
     pub moon: Arc<MoonrakerClient>,
-    pub moon_http_url: String,
     pub k2cam_base: String,
     pub http: reqwest::Client,
     pub catalog: Arc<Catalog>,
@@ -1088,7 +1087,6 @@ mod tests {
         };
         let state = AppState {
             moon,
-            moon_http_url: "http://127.0.0.1:7125".into(),
             k2cam_base: "http://127.0.0.1:8086".into(),
             http: reqwest::Client::new(),
             catalog: Catalog::load(dir.join("profiles.json")).unwrap(),
