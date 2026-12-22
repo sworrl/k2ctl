@@ -86,7 +86,7 @@ func defaults() Config {
 		Devices:               []string{"/dev/v4l/by-id/main-video0", "/dev/video0"},
 		Width:                 1280,
 		Height:                720,
-		FPS:                   15,
+		FPS:                   30,
 		StallTimeoutS:         5,
 		WedgeTimeoutS:         30,
 		RTSP:                  ":8554",

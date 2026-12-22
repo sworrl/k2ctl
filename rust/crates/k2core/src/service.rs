@@ -147,6 +147,7 @@ struct ServiceInner {
     gcode_lines: u64,
     safety: Monitor,
     light_idle: IdleTimer,
+    light_auto_active: bool,
     wifi_cache: Option<WifiStatus>,
     down_since: Option<DateTime<Utc>>,
     down_logged: Option<DateTime<Utc>>,
@@ -220,6 +221,7 @@ impl Service {
                 gcode_lines: 0,
                 safety,
                 light_idle,
+                light_auto_active: false,
                 wifi_cache: None,
                 down_since: None,
                 down_logged: None,
@@ -1104,14 +1106,24 @@ impl Service {
 
     fn check_light_idle(&self, now: DateTime<Utc>, sn: &PrinterSnapshot, busy: bool) {
         let ps = sn.print_state();
-        let idle = sn.klippy_state() == "ready" && !ps.is_empty() && !sn.active() && !busy;
+        let heating = sn.num("extruder", "target") > 0.0
+            || sn.num("heater_bed", "target") > 0.0
+            || sn.num("heater_generic chamber_heater", "target") > 0.0;
+        let ready = sn.klippy_state() == "ready";
+        let active_or_preheating = ready && (sn.active() || busy || heating);
+        let idle = ready && !ps.is_empty() && !sn.active() && !busy && !heating;
         let duty_opt = as_float(sn.get("output_pin LED", "value"));
-        let fire = {
+        let duty = duty_opt.unwrap_or(0.0);
+        let (turn_on, fire_off) = {
             let mut g = self.inner.lock().unwrap();
-            g.light_idle
-                .update(now, idle, duty_opt.unwrap_or(0.0), duty_opt.is_some())
+            let turn_on = active_or_preheating && !g.light_auto_active && duty <= 0.01;
+            g.light_auto_active = active_or_preheating;
+            let fire_off = g.light_idle.update(now, idle, duty, duty_opt.is_some());
+            (turn_on, fire_off)
         };
-        if fire {
+        if turn_on {
+            self.set_light(1.0, None);
+        } else if fire_off {
             self.set_light(0.0, None);
         }
     }
@@ -1630,12 +1642,12 @@ impl Service {
         if !material.is_empty() {
             if let Some(code) = material_code(material) {
                 data = code;
+            } else if let Some(gc) = generic_code(material) {
+                data = gc.to_string();
             } else if box_id > 0 {
                 data = material.to_string();
             } else {
-                let gc = generic_code(material)
-                    .ok_or_else(|| RpcError::new(400, "unknown material"))?;
-                data = gc.to_string();
+                return Err(RpcError::new(400, "unknown material"));
             }
             if box_id > 0 && flexible(material) {
                 return Err(RpcError::new(
@@ -2619,17 +2631,7 @@ impl DevBackend for ServiceDevBackend {
 
     fn active_fault_json(&self) -> Option<Value> {
         let active = self.svc.faults.active();
-        let f = active.last()?;
-        let key = if f.code >= 2000 && f.code < 9000 {
-            f.code - 2000
-        } else {
-            f.code
-        };
-        Some(json!({
-            "errcode": f.code,
-            "key": key,
-            "value": if f.raw_msg.is_empty() { f.message.clone() } else { format!("{} ({})", f.message, f.raw_msg) },
-        }))
+        format_dev_fault(&active)
     }
 
     fn script(&self, gcode: String) -> crate::devsock::BoxFuture<'static, Result<()>> {
@@ -2783,8 +2785,65 @@ pub fn build_dev_server(svc: &Arc<Service>) -> Arc<DevServer> {
     )
 }
 
+fn format_dev_fault(active: &[k2_proto::faults::FaultRecord]) -> Option<Value> {
+    // Only report real printer errors (code < 9000) to Creality Print.
+    // Internal k2core heuristic codes (9000+) and warnings show up as "Unknown error".
+    let f = active
+        .iter()
+        .rev()
+        .find(|f| f.severity != "warning" && f.code < 9000)?;
+    let key = if f.code >= 2000 { f.code - 2000 } else { f.code };
+    Some(json!({
+        "errcode": f.code,
+        "key": key,
+        "value": if f.raw_msg.is_empty() { f.message.clone() } else { format!("{} ({})", f.message, f.raw_msg) },
+    }))
+}
+
 #[allow(dead_code)]
 fn _unused_gcode_read() {
     let _ = read_start;
     let _ = CODE_START_CHECK;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k2_proto::faults::FaultRecord;
+
+    fn mk_fault(code: i32, severity: &str, msg: &str) -> FaultRecord {
+        FaultRecord {
+            id: "f-1".into(),
+            time: "2026-12-21T00:00:00Z".into(),
+            code,
+            key: String::new(),
+            source: "k2core".into(),
+            severity: severity.into(),
+            message: msg.into(),
+            raw_msg: String::new(),
+            values: Vec::new(),
+            printing: true,
+            action: String::new(),
+            acknowledged: false,
+        }
+    }
+
+    #[test]
+    fn format_dev_fault_skips_warnings_and_internal_codes() {
+        let only_warnings = vec![
+            mk_fault(9020, "warning", "feed watchdog"),
+            mk_fault(9002, "error", "runout"),
+        ];
+        assert!(format_dev_fault(&only_warnings).is_none());
+
+        let mixed = vec![
+            mk_fault(2061, "error", "Unknown command"),
+            mk_fault(9020, "warning", "feed watchdog"),
+            mk_fault(9002, "error", "runout"),
+        ];
+        let out = format_dev_fault(&mixed).expect("expected 2061 error");
+        assert_eq!(out["errcode"], 2061);
+        assert_eq!(out["key"], 61);
+        assert_eq!(out["value"], "Unknown command");
+    }
 }

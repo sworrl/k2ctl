@@ -556,7 +556,7 @@ func (a *apiServer) screenStream(w http.ResponseWriter, r *http.Request) {
 	defer a.d.Screen.Release(dec)
 	fps, _ := strconv.Atoi(r.URL.Query().Get("fps"))
 	if fps <= 0 {
-		fps = 15
+		fps = 30
 	}
 	if fps > 30 {
 		fps = 30

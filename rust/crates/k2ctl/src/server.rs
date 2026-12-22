@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::CorsLayer;
 
-use crate::state::{compute_fan_ctrl, recommend_fans, Status};
+use crate::state::{compute_fan_ctrl, recommend_fans, K2CoreSnapshot, Status};
 use crate::store::{
     write_json_atomic, BayOverride, BayStore, Catalog, MotionHistoryStore, Profile, ShareStore,
     TempHistoryStore,
@@ -42,6 +42,7 @@ pub struct AppState {
     pub temps: Arc<RwLock<TempHistoryStore>>,
     pub motion: Arc<RwLock<MotionHistoryStore>>,
     pub status: Arc<RwLock<Status>>,
+    pub k2core: Arc<RwLock<K2CoreSnapshot>>,
     pub ws_tx: broadcast::Sender<String>,
     pub ota_cfg: Arc<RwLock<OtaConfig>>,
     pub ota_status: Arc<RwLock<OtaStatus>>,
@@ -52,12 +53,16 @@ pub struct AppState {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .route("/api/version", get(get_version))
+        .route("/api/heal", get(get_heal).post(post_heal))
         .route("/api/status", get(get_status))
         .route("/api/ws", get(ws_handler))
         .route("/api/profiles", get(get_profiles).post(upsert_profile))
+        .route("/api/profiles/reload", post(post_profiles_reload))
         .route("/api/profiles/:id", axum::routing::delete(delete_profile))
         .route("/api/temps/history", get(get_temps_history))
         .route("/api/files", get(get_files))
+        .route("/api/files/gcode", get(get_file_gcode))
         .route("/api/motion", get(get_motion))
         .route("/api/chamber", post(post_chamber))
         .route("/api/cfs/:box/:slot/material", post(post_cfs_material))
@@ -66,13 +71,21 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/fans", get(get_fans).post(post_fans))
         .route("/api/fans/recommended", post(post_fans_recommended))
         .route("/api/jobs", get(get_jobs))
-        .route("/api/costs/settings", post(post_cost_settings))
+        .route("/api/jobs/:id/thumb", get(get_job_thumb))
+        .route("/api/costs/settings", get(get_cost_settings).post(post_cost_settings))
+        .route(
+            "/api/costs/estimate",
+            post(post_cost_estimate).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
         .route("/api/gcode", post(post_gcode))
         .route("/api/share", get(get_share).post(post_share))
         .route("/api/share/link", post(post_share_link).delete(delete_share_link))
         .route("/api/share/test", post(post_share_test))
         .route("/api/camera/offer", post(post_camera_offer))
         .route("/api/camera/snapshot.jpg", get(get_camera_snapshot))
+        .route("/api/camera/capture.jpg", get(get_camera_snapshot))
+        .route("/api/timelapse/frames", get(get_timelapse_frames))
+        .route("/api/timelapse/frame/:n", get(get_timelapse_frame))
         .route("/api/ota/status", get(get_ota_status))
         .route("/api/ota/check", post(post_ota_check))
         .route("/api/ota/apply", post(post_ota_apply))
@@ -85,6 +98,77 @@ pub fn build_router(state: AppState) -> Router {
 
 fn api_error(status: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
     (status, Json(json!({ "error": msg.into() })))
+}
+
+fn find_openk2_bin() -> Option<PathBuf> {
+    for p in [
+        "/usr/lib/openk2/bin/openk2",
+        "/mnt/UDISK/openk2/bin/openk2",
+        "/usr/sbin/openk2",
+    ] {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+fn load_fw_guard(state_dir: &Path) -> Value {
+    let p = state_dir.join("last_fw.json");
+    std::fs::read_to_string(&p)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null)
+}
+
+pub async fn run_openk2_heal(recover_klipper: bool) -> Result<Value, String> {
+    let Some(bin) = find_openk2_bin() else {
+        return Err("openk2 binary not found".into());
+    };
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("heal");
+    if recover_klipper {
+        cmd.arg("--recover-klipper");
+    }
+    let out = cmd.output().await.map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    serde_json::from_slice::<Value>(&out.stdout).map_err(|e| e.to_string())
+}
+
+async fn get_version(State(st): State<AppState>) -> Json<Value> {
+    let state_dir = st.ota_cfg.read().await.state_dir.clone();
+    Json(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "firmware_guard": load_fw_guard(&state_dir),
+    }))
+}
+
+async fn get_heal(State(st): State<AppState>) -> Json<Value> {
+    let state_dir = st.ota_cfg.read().await.state_dir.clone();
+    Json(load_fw_guard(&state_dir))
+}
+
+async fn post_heal(
+    State(st): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    match run_openk2_heal(true).await {
+        Ok(val) => Ok(Json(val)),
+        Err(err) => {
+            let state_dir = st.ota_cfg.read().await.state_dir.clone();
+            let cached = load_fw_guard(&state_dir);
+            if !cached.is_null() {
+                Err(api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("{err} (cached state available at GET /api/heal)"),
+                ))
+            } else {
+                Err(api_error(StatusCode::SERVICE_UNAVAILABLE, err))
+            }
+        }
+    }
 }
 
 async fn get_status(State(st): State<AppState>) -> Json<Status> {
@@ -146,6 +230,15 @@ async fn upsert_profile(
         .upsert(prof)
         .map(Json)
         .map_err(|e| api_error(StatusCode::BAD_REQUEST, e.to_string()))
+}
+
+async fn post_profiles_reload(
+    State(st): State<AppState>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    st.catalog
+        .reload()
+        .map(|count| Json(json!({ "count": count })))
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 async fn delete_profile(
@@ -377,27 +470,46 @@ async fn post_cfs_material(
             box_id,
             slot,
             profile: profile_id.clone(),
+            colors: Vec::new(),
             notes: req.notes.unwrap_or_default(),
         })
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    if st.moon.is_connected() && st.moon.has_remote_methods() {
-        let _ = st
-            .moon
-            .call(
-                "k2core.cfs_set_material",
-                Some(json!({
-                    "box": box_id,
-                    "slot": slot,
-                    "profile": profile_id,
-                    "vendor": req.vendor,
-                    "name": req.name,
-                    "type": req.material_type,
-                    "color": req.color,
-                })),
-                Duration::from_secs(5),
-            )
-            .await;
+    if st.moon.is_connected() {
+        let core_box = if box_id == 4 { 0 } else { box_id + 1 };
+        let core_slot = match slot {
+            0 => "A",
+            1 => "B",
+            2 => "C",
+            3 => "D",
+            _ => "",
+        };
+        let material = prof
+            .as_ref()
+            .map(|p| p.material_type.clone())
+            .or_else(|| req.material_type.clone())
+            .unwrap_or_default();
+        let color = req
+            .color
+            .clone()
+            .or_else(|| prof.as_ref().map(|p| p.color.clone()))
+            .unwrap_or_default();
+        if !material.is_empty() || !color.is_empty() {
+            let _ = st
+                .moon
+                .call_extension(
+                    "k2core",
+                    "k2core_cfs_set",
+                    json!({
+                        "box": core_box,
+                        "slot": core_slot,
+                        "material": material,
+                        "color": color,
+                    }),
+                    Duration::from_secs(5),
+                )
+                .await;
+        }
     }
 
     Ok(Json(json!({ "ok": true })))
@@ -437,47 +549,98 @@ async fn post_print_action(
 
 #[derive(Deserialize)]
 struct LightReq {
-    on: bool,
+    on: Option<bool>,
+    level: Option<f64>,
+    ramp_ms: Option<u64>,
 }
 
 async fn post_light(
     State(st): State<AppState>,
     Json(req): Json<LightReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut err_msg = None;
-    if st.moon.has_remote_methods() {
-        if let Err(e) = st
-            .moon
-            .call(
-                "k2core.set_light",
-                Some(json!({ "on": req.on })),
-                Duration::from_secs(5),
-            )
-            .await
-        {
-            err_msg = Some(e.to_string());
-        } else {
-            let mut g = st.status.write().await;
-            g.light = req.on;
-            g.stage.light = req.on;
-            return Ok(Json(json!({ "ok": true })));
-        }
+    if req.on.is_none() && req.level.is_none() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "body must include on or level",
+        ));
     }
-    let val = if req.on { 1 } else { 0 };
+    let target = if let Some(l) = req.level {
+        let clamped = l.clamp(0.0, 1.0);
+        if req.on == Some(false) {
+            0.0
+        } else {
+            clamped
+        }
+    } else if req.on == Some(true) {
+        1.0
+    } else {
+        0.0
+    };
+    let is_on = target > 0.0;
+
+    let mut args = serde_json::Map::new();
+    if let Some(on) = req.on {
+        args.insert("on".into(), json!(on));
+    }
+    if let Some(level) = req.level {
+        args.insert("level".into(), json!(level.clamp(0.0, 1.0)));
+    }
+    if let Some(ramp_ms) = req.ramp_ms {
+        args.insert("ramp_ms".into(), json!(ramp_ms.min(10_000)));
+    }
+
+    let err_msg = match st
+        .moon
+        .call_extension(
+            "k2core",
+            "k2core_light",
+            Value::Object(args),
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        Ok(res) => {
+            let ramp_ms = res
+                .get("ramp_ms")
+                .and_then(|v| v.as_u64())
+                .or(req.ramp_ms)
+                .unwrap_or(800);
+            let mut g = st.status.write().await;
+            g.light = is_on;
+            g.stage.light = is_on;
+            return Ok(Json(json!({
+                "ok": true,
+                "on": is_on,
+                "level": target,
+                "ramp_ms": ramp_ms,
+                "via": "k2core",
+            })));
+        }
+        Err(e) => e.to_string(),
+    };
     if st
         .moon
-        .script(&format!("SET_PIN PIN=LED VALUE={val}"), Duration::from_secs(5))
+        .script(
+            &format!("SET_PIN PIN=LED VALUE={target:.3}"),
+            Duration::from_secs(5),
+        )
         .await
         .is_ok()
     {
         let mut g = st.status.write().await;
-        g.light = req.on;
-        g.stage.light = req.on;
-        return Ok(Json(json!({ "ok": true })));
+        g.light = is_on;
+        g.stage.light = is_on;
+        return Ok(Json(json!({
+            "ok": true,
+            "on": is_on,
+            "level": target,
+            "ramp_ms": 0,
+            "via": "moonraker",
+        })));
     }
     Err(api_error(
         StatusCode::BAD_GATEWAY,
-        err_msg.unwrap_or_else(|| "unable to set light via k2core or Moonraker".into()),
+        err_msg,
     ))
 }
 
@@ -602,6 +765,213 @@ async fn get_jobs(State(st): State<AppState>) -> Json<crate::store::JobLedger> {
     Json(st.jobs.snapshot())
 }
 
+async fn get_job_thumb(
+    State(st): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> Response<Body> {
+    let Some(path) = st.jobs.thumb_path(&id) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("not found"))
+            .unwrap();
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("not found"))
+            .unwrap();
+    };
+    let ctype = if path.extension().and_then(|e| e.to_str()) == Some("jpg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::CACHE_CONTROL, "public, max-age=86400")
+        .body(Body::from(bytes))
+        .unwrap()
+}
+
+async fn get_cost_settings(State(st): State<AppState>) -> Json<crate::store::CostSettings> {
+    Json(st.jobs.snapshot().settings)
+}
+
+#[derive(Deserialize)]
+struct CostEstimateReq {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    head: String,
+    #[serde(default)]
+    tail: String,
+}
+
+async fn post_cost_estimate(
+    State(st): State<AppState>,
+    Json(req): Json<CostEstimateReq>,
+) -> Json<Value> {
+    let tail = if req.tail.is_empty() {
+        req.head.as_str()
+    } else {
+        req.tail.as_str()
+    };
+    Json(st.jobs.estimate(&req.name, &req.head, tail))
+}
+
+#[derive(Deserialize)]
+struct GcodePathQuery {
+    path: String,
+}
+
+fn safe_rel_gcode_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if parts.iter().any(|p| *p == ".." || p.is_empty()) {
+        return None;
+    }
+    Some(parts.join("/"))
+}
+
+fn encode_url_path(rel: &str) -> String {
+    let mut out = String::with_capacity(rel.len());
+    for b in rel.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+async fn get_file_gcode(
+    State(st): State<AppState>,
+    Query(q): Query<GcodePathQuery>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response<Body>, (StatusCode, Json<Value>)> {
+    let Some(rel) = safe_rel_gcode_path(&q.path) else {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid gcode path"));
+    };
+    let url = format!(
+        "{}/server/files/gcodes/{}",
+        st.moon.http_base(),
+        encode_url_path(&rel)
+    );
+    let mut req = st.http.get(&url);
+    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        req = req.header(reqwest::header::RANGE, range);
+    }
+    if let Ok(resp) = req.send().await {
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        if status.is_success() || status == StatusCode::PARTIAL_CONTENT {
+            let mut builder = Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::CACHE_CONTROL, "private, max-age=3600");
+            for h in [
+                header::CONTENT_LENGTH,
+                header::CONTENT_RANGE,
+                header::ACCEPT_RANGES,
+                header::LAST_MODIFIED,
+                header::ETAG,
+            ] {
+                if let Some(val) = resp.headers().get(h.as_str()) {
+                    if let Ok(hv) = HeaderValue::from_bytes(val.as_bytes()) {
+                        builder = builder.header(h, hv);
+                    }
+                }
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+            return Ok(builder.body(Body::from(bytes)).unwrap());
+        }
+    }
+    let local = st.gcode_root.join(&rel);
+    if local.is_file() {
+        let bytes = tokio::fs::read(&local)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .body(Body::from(bytes))
+            .unwrap());
+    }
+    Err(api_error(StatusCode::NOT_FOUND, "gcode file not found"))
+}
+
+async fn get_timelapse_frames(
+    State(st): State<AppState>,
+) -> Result<Response<Body>, (StatusCode, Json<Value>)> {
+    let url = format!("{}/timelapse/frames", st.k2cam_base.trim_end_matches('/'));
+    let resp = st
+        .http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/json")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(bytes))
+        .unwrap())
+}
+
+async fn get_timelapse_frame(
+    State(st): State<AppState>,
+    AxumPath(n): AxumPath<String>,
+) -> Result<Response<Body>, (StatusCode, Json<Value>)> {
+    if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
+        return Err(api_error(StatusCode::BAD_REQUEST, "invalid frame id"));
+    }
+    let url = format!("{}/timelapse/frame/{n}", st.k2cam_base.trim_end_matches('/'));
+    let resp = st
+        .http
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("image/jpeg")
+        .to_string();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    Ok(Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, ctype)
+        .header(header::CACHE_CONTROL, "public, max-age=3600")
+        .body(Body::from(bytes))
+        .unwrap())
+}
+
 async fn post_cost_settings(
     State(st): State<AppState>,
     Json(patch): Json<Value>,
@@ -694,24 +1064,80 @@ async fn post_camera_offer(
     State(st): State<AppState>,
     body: String,
 ) -> Result<Response<Body>, (StatusCode, Json<Value>)> {
-    let url = format!("{}/offer", st.k2cam_base.trim_end_matches('/'));
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine as _;
+
+    let parsed: Value = serde_json::from_str(&body)
+        .map_err(|_| api_error(StatusCode::BAD_REQUEST, "body must be a JSON offer with sdp"))?;
+    let sdp = parsed
+        .get("sdp")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if sdp.trim().is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "body must be a JSON offer with sdp",
+        ));
+    }
+    let offer_type = parsed
+        .get("type")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("offer");
+    let encoded_offer = B64.encode(serde_json::to_vec(&json!({ "type": offer_type, "sdp": sdp }))
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?);
+
+    let url = format!("{}/call/webrtc_local", st.k2cam_base.trim_end_matches('/'));
     let resp = st
         .http
         .post(&url)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body)
+        .timeout(Duration::from_secs(8))
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body(encoded_offer)
         .send()
         .await
-        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let bytes = resp
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, format!("camera signaling: {e}")))?;
+    let status = resp.status();
+    let reply_bytes = resp
         .bytes()
         .await
-        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(|e| api_error(StatusCode::BAD_GATEWAY, format!("camera signaling: {e}")))?;
+    let reply_str = std::str::from_utf8(&reply_bytes).unwrap_or("").trim();
+    if !status.is_success() {
+        let preview: String = reply_str.chars().take(120).collect();
+        return Err(api_error(
+            StatusCode::BAD_GATEWAY,
+            format!("camera signaling HTTP {}: {}", status.as_u16(), preview),
+        ));
+    }
+    let decoded = B64
+        .decode(reply_str)
+        .map_err(|_| {
+            let preview: String = reply_str.chars().take(120).collect();
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                format!("camera signaling: unexpected reply {preview:?}"),
+            )
+        })?;
+    let answer: Value = serde_json::from_slice(&decoded).map_err(|_| {
+        api_error(
+            StatusCode::BAD_GATEWAY,
+            "camera signaling: invalid JSON answer",
+        )
+    })?;
+    if answer.get("sdp").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_GATEWAY,
+            "camera signaling: no answer in reply",
+        ));
+    }
+    let answer_bytes = serde_json::to_vec(&answer)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Response::builder()
-        .status(status)
+        .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(bytes))
+        .body(Body::from(answer_bytes))
         .unwrap())
 }
 
@@ -751,8 +1177,10 @@ async fn get_ota_status(State(st): State<AppState>) -> Json<Value> {
     refresh_ota_meta(&st).await;
     let status = st.ota_status.read().await.clone();
     let config = st.ota_cfg.read().await.clone();
+    let fw_guard = load_fw_guard(&config.state_dir);
     Json(json!({
         "status": status,
+        "firmware_guard": fw_guard,
         "config": {
             "enabled": config.enabled,
             "check_interval_hours": config.check_interval_hours,
@@ -1100,6 +1528,7 @@ mod tests {
             temps: Arc::new(RwLock::new(th)),
             motion: Arc::new(RwLock::new(mh)),
             status: Arc::new(RwLock::new(Status::default())),
+            k2core: Arc::new(RwLock::new(K2CoreSnapshot::default())),
             ws_tx,
             ota_cfg: Arc::new(RwLock::new(ota_cfg)),
             ota_status: Arc::new(RwLock::new(OtaStatus::new("0.2.0"))),
@@ -1196,6 +1625,184 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn camera_offer_rejects_bad_or_empty_sdp() {
+        let (st, dir) = test_state(true);
+        let app = build_router(st);
+
+        for body in ["not json", r#"{"type":"offer","sdp":""}"#, r#"{"type":"offer"}"#] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::post("/api/camera/offer")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "body={body}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn costs_profiles_gcode_and_light_req() {
+        let dir = std::env::temp_dir().join(format!(
+            "k2ctl-server-test-costs-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let moon = MoonrakerClient::new(MoonrakerOptions {
+            ws_url: "ws://127.0.0.1:7125/websocket".into(),
+            http_url: "http://127.0.0.1:1".into(),
+            ..Default::default()
+        });
+        let (th, mh) = initial_history();
+        let (ws_tx, _) = broadcast::channel(16);
+        let st = AppState {
+            moon,
+            k2cam_base: "http://127.0.0.1:1".into(),
+            http: reqwest::Client::new(),
+            catalog: Catalog::load(dir.join("profiles.json")).unwrap(),
+            bays: BayStore::load(dir.join("bays.json")).unwrap(),
+            jobs: crate::store::JobStore::load(dir.join("jobs.json")).unwrap(),
+            share: ShareStore::load(dir.join("share.json")).unwrap(),
+            temps: Arc::new(RwLock::new(th)),
+            motion: Arc::new(RwLock::new(mh)),
+            status: Arc::new(RwLock::new(Status::default())),
+            k2core: Arc::new(RwLock::new(K2CoreSnapshot::default())),
+            ws_tx,
+            ota_cfg: Arc::new(RwLock::new(OtaConfig {
+                ota_dir: dir.join("ota"),
+                state_dir: dir.join("state"),
+                ..Default::default()
+            })),
+            ota_status: Arc::new(RwLock::new(OtaStatus::new("0.2.0"))),
+            ota_cfg_path: dir.join("ota.json"),
+            ota_ops: Arc::new(FakeOtaOps { safe: true }),
+            gcode_root: dir.join("gcodes"),
+        };
+        std::fs::create_dir_all(&st.gcode_root).unwrap();
+        std::fs::write(
+            dir.join("profiles.json"),
+            r#"[{"id":"pla-a","vendor":"Gen","name":"PLA","type":"PLA","min_temp":190,"max_temp":220,"pressure":0.04}]"#,
+        )
+        .unwrap();
+        std::fs::write(st.gcode_root.join("cube.gcode"), "G28\n").unwrap();
+        let app = build_router(st);
+
+        // Reload profiles
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/api/profiles/reload")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let v: Value =
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert_eq!(v["count"], 1);
+
+        // GET /api/costs/settings
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/api/costs/settings")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // POST /api/costs/estimate
+        let est_body = json!({
+            "name": "test_frame.gcode",
+            "head": "; filament used [g] = 82.5\n; filament_type = PLA\n; estimated printing time (normal mode) = 2h 15m 0s\n; bed_temperature = 60\n; nozzle_temperature = 210\n",
+            "tail": ""
+        });
+        let r = app
+            .clone()
+            .oneshot(
+                Request::post("/api/costs/estimate")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(est_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let est: Value =
+            serde_json::from_slice(&axum::body::to_bytes(r.into_body(), 65536).await.unwrap())
+                .unwrap();
+        assert!((est["g"].as_f64().unwrap() - 82.5).abs() < 0.01);
+        assert!((est["slicer_s"].as_f64().unwrap() - 8100.0).abs() < 0.1);
+        assert_eq!(est["bed_c"], 60.0);
+        assert_eq!(est["nozzle_c"], 210.0);
+        assert!(est["cost"].as_f64().unwrap() > 0.0);
+
+        // GET /api/files/gcode (safe local fallback + traversal rejected)
+        let r = app
+            .clone()
+            .oneshot(
+                Request::get("/api/files/gcode?path=cube.gcode")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let r_bad = app
+            .clone()
+            .oneshot(
+                Request::get("/api/files/gcode?path=../profiles.json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_bad.status(), StatusCode::BAD_REQUEST);
+
+        // LightReq accepts on/level/ramp_ms and rejects empty object
+        let req_level: LightReq = serde_json::from_str(r#"{"level":0.4,"ramp_ms":600}"#).unwrap();
+        assert_eq!(req_level.level, Some(0.4));
+        assert_eq!(req_level.ramp_ms, Some(600));
+        let r_empty_light = app
+            .oneshot(
+                Request::post("/api/light")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_empty_light.status(), StatusCode::BAD_REQUEST);
+
+        // apply_k2core_overlay sets both k2core and cxws source flags
+        let mut st_overlay = Status::default();
+        let snap = K2CoreSnapshot {
+            connected: true,
+            light_off_s: Some(420),
+            light_value: Some(0.5),
+            faults: 1,
+            fault_msg: "test fault".into(),
+        };
+        crate::state::apply_k2core_overlay(&mut st_overlay, &snap);
+        assert_eq!(st_overlay.sources.get("k2core"), Some(&true));
+        assert_eq!(st_overlay.sources.get("cxws"), Some(&true));
+        assert_eq!(st_overlay.stage.light_off_s, Some(420));
+        assert_eq!(st_overlay.stage.faults, 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

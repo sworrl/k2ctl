@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#install">Install</a> &bull;
+  <a href="#releases-rust-or-go">Releases</a> &bull;
   <a href="#openk2-the-open-printer-stack">openk2</a> &bull;
   <a href="#the-touchscreen-k2screen">Touchscreen</a> &bull;
   <a href="#printing-from-free-slicers">Slicers</a> &bull;
@@ -22,12 +23,14 @@
 
 <p align="center">
   <a href="#install"><img src="https://img.shields.io/badge/INSTALL-one%20line-2ecc71?style=for-the-badge&labelColor=1a1a2e" alt="One line install"></a>
+  <a href="#releases-rust-or-go"><img src="https://img.shields.io/badge/RELEASES-Rust%20%7C%20Go-dea584?style=for-the-badge&labelColor=1a1a2e" alt="Rust and Go releases"></a>
   <a href="#lan-only"><img src="https://img.shields.io/badge/NETWORK-LAN%20ONLY-d73a49?style=for-the-badge&labelColor=1a1a2e" alt="LAN only, do not expose to the internet"></a>
   <img src="https://img.shields.io/badge/PRINTER-Creality%20K2-22d3ee?style=for-the-badge&labelColor=1a1a2e" alt="Creality K2">
   <a href="#openk2-the-open-printer-stack"><img src="https://img.shields.io/badge/openk2-EXPERIMENTAL-f39c12?style=for-the-badge&labelColor=1a1a2e" alt="openk2 is experimental"></a>
 </p>
 
 <p align="center">
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-1.80%2B-dea584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.80+"></a>
   <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.22%2B-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.22+"></a>
   <a href="https://react.dev"><img src="https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React 18"></a>
   <a href="https://threejs.org"><img src="https://img.shields.io/badge/three.js-3D%20toolpath-000000?style=flat-square&logo=threedotjs&logoColor=white" alt="three.js"></a>
@@ -95,11 +98,12 @@
 <details>
 <summary>Click to expand</summary>
 
-- [What is new (October 2026)](#what-is-new-october-2026)
+- [What is new](#what-is-new)
 - [What it does](#what-it-does)
 - [Screenshots](#screenshots)
 - [Requirements](#requirements)
 - [Install](#install)
+- [Releases (Rust or Go)](#releases-rust-or-go)
 - [Using it](#using-it)
   - [The dashboard](#the-dashboard)
   - [The tray app](#the-tray-app)
@@ -139,7 +143,20 @@
 
 ---
 
-## What is new (October 2026)
+## What is new
+
+### December 2026
+
+| Date | What |
+|---|---|
+| 2026-12-21 | **Dual releases: Rust and Go (`v0.2.0-rust`, `v0.2.0-go`).** `k2ctl`, `k2core`, `k2cam`, and `openk2` are now rewritten in Rust (static ARMv7 musl binaries, smaller footprint and no GC pauses) while the Go implementations (`cmd/k2ctl`, `os/core`, `os/media`) remain maintained and built side by side so users can choose either stack with the same web UI and API. See [Releases (Rust or Go)](#releases-rust-or-go). |
+| 2026-12-21 | **30 fps chamber camera and full Rust `k2cam` parity.** Raised `/dev/video0` capture from `15 fps` to `1280x720@30fps` in both Rust and Go `k2cam`. Ported the Moonraker auto-timelapse agent (`virtual_sdcard.layer` + `print_stats`), shared `nice 10` fast-decode `ffmpeg` screen decoder (`5 s` linger, `85%` single-core CPU cap dropping `smooth` to `key`), `statvfs` disk-space guard (`200 MB`), and `/timelapse/frame/latest.jpg` with an 8-entry LRU JPEG cache to Rust `k2cam`. |
+| 2026-12-21 | **`k2core` upload, chamber light, and fault fixes.** Fixed `POST /upload` and `POST /upload/*name` multipart handling so `DefaultBodyLimit::disable()` stays attached (removing Axum's `2 MiB` limit that caused `400` upload failures and `2061` boundary errors on ~10 MB Creality Print gcodes). Filtered internal `9000+` / warning faults out of Creality Print's device socket, and added automatic chamber light fade-on during preheating and printing (idle-off paused while heating). |
+| 2026-12-21 | **Dashboard upgrades (`web/`).** Fixed TLS WebSocket upgrades (`wss://.../api/ws`) and `Device` source reporting (`sources.cxws`). Added clickable header status pills opening diagnostics, firmware guard, WebSocket reconnect, effects tier, and theme modals. Bundled self-hosted variable fonts (`Oxanium`, `Plus Jakarta Sans`, `JetBrains Mono`), 4 persistent themes (`cyan`, `amber`, `emerald`, `crimson`), live CFS `tool_map` color resolution in 3D/2D model views, and bespoke K2/Pro/Plus header icons. |
+| 2026-12-21 | **Touchscreen upgrades (`k2screen`).** Added live CFS `tool_map` filament color resolution on Live Print and Model views, bespoke K2/K2 Pro/K2 Plus top-left status-bar icons, live 64-point FFT-wavefront screen wipe transitions showing old and new views simultaneously, and current-print timelapse tracking with automatic frame decimation for prints over 400 layers. |
+| 2026-12-20 | **Update awareness, self-heal, and A/B OTA.** Added `openk2-heal` boot check (`os/system/openk2-heal.init`), Goodix touchscreen enable guard (`/sys/class/input/input0/enable`), and SWUpdate A/B OTA support (`rust/crates/k2-ota`, `rust/crates/openk2`). |
+
+### October 2026
 
 A lot landed in four days. The short list:
 
@@ -331,6 +348,41 @@ See [k2eye](#ai-eyes-on-the-print-k2eye).
 
 ---
 
+## Releases (Rust or Go)
+
+Every release ships both stacks as prebuilt static ARMv7 binaries so you can pick whichever you prefer on your K2. Both bundles include the exact same React web dashboard, the C `k2screen` touchscreen binary (`1.4 MB`), the K2/K2 Pro/K2 Plus model icons, `profiles.json`, `k2cam.json` (`{"fps": 30}`), and init scripts.
+
+| Release tag | Stack | Recommended for | Typical `k2cam` / `k2ctl` size |
+|---|---|---|---|
+| [`v0.2.0-rust`](https://github.com/sworrl/k2ctl/releases/tag/v0.2.0-rust) (latest) | Rust (`axum`, `tokio`, `webrtc-rs`, musl) + C `k2screen` | Lowest RAM (`~10 MB` RSS for `k2cam` at 30 fps), smallest binaries, zero GC pauses on the dual-core Cortex-A7 | `6.1 MB` `k2cam`, `5.3 MB` `k2core`, `6.7 MB` `k2ctl`, `2.7 MB` `openk2` |
+| [`v0.2.0-go`](https://github.com/sworrl/k2ctl/releases/tag/v0.2.0-go) | Go (`pion/webrtc`, `gortsplib`) + POSIX sh `openk2` + C `k2screen` | Proven `pion/webrtc` stack, or side-by-side A/B comparison against Rust on the same printer | `11.8 MB` `k2cam`, `7.6 MB` `k2core`, `7.8 MB` `k2ctl` |
+
+Both tags expose the same HTTP/WebSocket API, the same dashboard (`web/dist`), and the same Creality Print LAN + Moonraker endpoints.
+
+**Quick install or switch from a release tarball (on the printer, while idle):**
+
+```bash
+# Pick either "v0.2.0-rust" or "v0.2.0-go"
+TAG=v0.2.0-rust
+ARCHIVE="k2ctl-openk2-${TAG}-armv7.tar.gz"
+curl -fsSLO "https://github.com/sworrl/k2ctl/releases/download/${TAG}/${ARCHIVE}"
+scp "${ARCHIVE}" root@<printer-ip>:/tmp/
+ssh root@<printer-ip> "
+  mkdir -p /tmp/k2rel && tar -xzf /tmp/${ARCHIVE} -C /tmp/k2rel &&
+  /etc/init.d/openk2 stop; /etc/init.d/k2ctl stop; sleep 1;
+  cp -p /tmp/k2rel/bin/k2ctl /mnt/UDISK/k2ctl/k2ctl &&
+  cp -p /tmp/k2rel/bin/k2core /tmp/k2rel/bin/k2cam /tmp/k2rel/bin/k2screen /tmp/k2rel/bin/openk2 /mnt/UDISK/openk2/bin/ &&
+  cp -p /tmp/k2rel/share/brand/*.png /mnt/UDISK/openk2/share/brand/ &&
+  [ -f /mnt/UDISK/openk2/etc/k2cam.json ] || cp /tmp/k2rel/etc/k2cam.json /mnt/UDISK/openk2/etc/k2cam.json;
+  /etc/init.d/openk2 start; /etc/init.d/k2ctl start;
+  rm -rf /tmp/k2rel /tmp/${ARCHIVE}
+"
+```
+
+You can also mix and match individual binaries (for example, keeping Rust `k2ctl`/`k2core` while swapping `k2cam-go-armv7` in for `k2cam` to compare WebRTC behavior).
+
+---
+
 ## Using it
 
 ### The dashboard
@@ -426,16 +478,17 @@ into the dashboard's Share card or the desktop app. The full contract is `docs/s
 
 ## openk2: the open printer stack
 
-openk2 lives in [`os/`](os/). It replaces everything Creality runs on the K2 outside of Klipper:
+openk2 lives in [`rust/`](rust/) (Rust, default release) and [`os/`](os/) (Go reference implementation, C touchscreen, slicer profiles, and shell tools). It replaces everything Creality runs on the K2 outside of Klipper:
 
-| Dir | Binary | Replaces | Language | Size |
-|---|---|---|---|---|
-| [`os/core/`](os/core/) | `k2core` | master-server, web-server, app-server, upgrade-server, wifi-server, device_manager, log_main, audio-server, Monitor | Go, static ARMv7 | 7.3 MB |
-| [`os/screen/`](os/screen/) | `k2screen` | display-server (the touchscreen) | C, LVGL 9.2, static ARMv7 via zig cc | 1.1 MB |
-| [`os/media/`](os/media/) | `k2cam` | cam_app, webrtc_local, the cloud webrtc streamer, the stock timelapse | Go (pion WebRTC, gortsplib) | 10.8 MB |
-| [`os/slicer/`](os/slicer/) | profiles + `check_gcode.py` | (new) printing from free slicers | OrcaSlicer/PrusaSlicer/Cura configs, Python | |
-| [`os/sensors/`](os/sensors/) | `feedwatch` | (new) optional external ESP32 filament motion sensor for `k2core` | Arduino / C++ | |
-| [`os/system/`](os/system/) | `openk2` | the init scripts, Monitor, the cloud, adb, NTP setup | POSIX sh (busybox ash) | 48 KB |
+| Binary | Replaces | Rust source / size | Go / C / sh source / size |
+|---|---|---|---|
+| `k2ctl` | (new) dashboard, API, print library | [`rust/crates/k2ctl/`](rust/crates/k2ctl/), ~6.7 MB musl | [`cmd/k2ctl/`](cmd/k2ctl/), ~7.8 MB static Go |
+| `k2core` | master-server, web-server, app-server, upgrade-server, wifi-server, device_manager, log_main, audio-server, Monitor | [`rust/crates/k2core/`](rust/crates/k2core/), ~5.3 MB musl | [`os/core/`](os/core/), ~7.6 MB static Go |
+| `k2cam` | cam_app, webrtc_local, cloud webrtc streamer, stock timelapse | [`rust/crates/k2cam/`](rust/crates/k2cam/), ~6.1 MB musl | [`os/media/`](os/media/) (pion WebRTC, gortsplib), ~11.8 MB static Go |
+| `k2screen` | display-server (the touchscreen) | shared C binary | [`os/screen/`](os/screen/) (C, LVGL 9.2, static ARMv7), ~1.4 MB |
+| `openk2` | init scripts, Monitor, cloud block, adb, NTP, A/B OTA | [`rust/crates/openk2/`](rust/crates/openk2/), ~2.7 MB musl | [`os/system/`](os/system/) (POSIX sh), 48 KB |
+| `slicer` | (new) printing from free slicers | shared | [`os/slicer/`](os/slicer/) (OrcaSlicer/PrusaSlicer/Cura configs, Python) |
+| `feedwatch` | (new) optional external ESP32 filament motion sensor | shared | [`os/sensors/`](os/sensors/) (Arduino / C++) |
 
 ### Why
 
@@ -504,23 +557,23 @@ Everything installs under `/mnt/UDISK/openk2/`, which survives firmware updates.
 
 ### What is done and what is not
 
-Honest status as of 2026-10-18:
+Status as of 2026-12-21:
 
 | Thing | State |
 |---|---|
 | Specs for every closed program | Done, all six |
-| k2core, k2screen, k2cam, openk2, slicer profiles | Built, unit and integration tested off the printer, deployed and running on the printer |
+| Rust rewrite (`k2ctl`, `k2core`, `k2cam`, `openk2`) | Built, unit tested, deployed and running on the printer with Go parity |
+| Dual GitHub Releases (`v0.2.0-rust` and `v0.2.0-go`) | Both published with prebuilt ARMv7 binaries, tarballs, and SHA256 checksums |
 | `openk2 switch` and `revert` on the real printer | Tested both ways. All 14 stock daemons stopped and stayed stopped, Klipper and Moonraker never restarted, revert restored every daemon, port and file |
-| Full prints on openk2 | Done: single-color PETG (116 min, mainline OrcaSlicer 2.4.2), TPU side-spool test, and Creality Print 7.3 CFS jobs |
-| Touchscreen on the printer | Running, upright, touch working, 50 to 58 FPS with all effects, idle power-down (`brightness.sh 0`) |
-| Camera on the printer | Running: WebRTC (browsers, k2eye, and Creality Print 7.3), snapshot, mid-print timelapse frames, the screen's camera view |
+| Full prints on openk2 | Done: single-color PETG (116 min, mainline OrcaSlicer 2.4.2), TPU side-spool test, and multi-color PETG Creality Print 7.3 CFS jobs |
+| Touchscreen on the printer | Running, upright, touch working, live FFT wipe transitions, live CFS `tool_map` colors, bespoke K2/Pro/Plus icons, current-print timelapse with decimation, idle power-down |
+| Camera on the printer | Running at `1280x720@30fps` (measured `~27 fps` dark chamber, `0` stalls): WebRTC (browsers, k2eye, Creality Print 7.3), RTSP, snapshot, Moonraker auto-timelapse, shared `nice 10` CPU-capped screen feed |
 | CFS & spool-holder load and unload | Verified against `filament_switch_sensor` and Klipper gcode responses; auto-loads the first extrusion's CFS slot during `prep` (`load_slot`), pauses external jobs started with an empty toolhead (`k2core_print_load_resume`), and refuses operations on unconnected CFS units |
 | Heat & unclog + hand-clearing guide | Built and tested: guided pull-out (with extruder slip detection), purge, cold pull, cut, cool-down, `M84` head unlock, and 11-step animated hand-clearing guide |
 | Feed watchdog | Built and active on the printer: fuses 6 detectors (CFS wheel, external sensor, heater duty, strain gauge, camera verdict, toolhead switch) to warn or pause when commanded extrusion stops moving |
-| Creality Print 7.3 LAN compatibility | Working: LAN discovery, upload, Send and Print (`colorMatch` + `opGcodeFile`), live `prep` / `selfTestStep` status during CFS loading, file list, device controls, and live WebRTC camera |
+| Creality Print 7.3 LAN compatibility | Working: LAN discovery, unlimited-size multipart upload (fixed `2 MiB` Axum limit), Send and Print (`colorMatch` + `opGcodeFile`), filtered fault codes (`< 9000` only), live `prep` / `selfTestStep` status, file list, device controls, and live WebRTC camera |
 | Cloud blocked | Yes: hosts, nsswitch and unreachable routes, checked on the printer |
 | adb turned off | Yes, while switched |
-| Multi-color (CFS mid-print color swaps) print on openk2 | Next on the list |
 | Power-loss resume | Deliberately OFF. k2core tells you a print has to be restarted until we verify it |
 | Klipper's closed modules (CFS, motors, probing) | Not replaced. Later, in shadow mode beside the stock ones, switched only after real comparisons |
 | Board firmware | Out of scope |
@@ -1028,17 +1081,25 @@ k2ctl/
 │   ├── share/            # encrypted k2share publisher (UDP heartbeats + sealed TCP frames)
 │   ├── state/            # the merged, thread-safe printer state
 │   └── vision/           # k2eye: camera client, LLM providers, checks, MCP + HTTP + watcher
-├── web/                  # React + Vite dashboard (three.js 3D view, 2D flat view, effects levels)
+├── web/                  # React + Vite dashboard (three.js 3D view, 2D flat view, themes, status modals)
 ├── tray/                 # Qt 6 desktop & menu bar app (K2ctl) for Linux and macOS
+├── rust/                 # Rust workspace (default v0.2.0-rust release, static ARMv7 musl)
+│   └── crates/
+│       ├── k2-proto/     #   shared Moonraker, CFS, and device-socket types
+│       ├── k2-ota/       #   SWUpdate A/B OTA builder and boot verifier
+│       ├── k2ctl/        #   dashboard backend, TLS/WS server, costs, library
+│       ├── k2core/       #   core daemon, safety duties, device-socket compat, light fader
+│       ├── k2cam/        #   V4L2 H.264, WebRTC, RTSP, Moonraker timelapse, screen feed
+│       └── openk2/       #   openk2 CLI (switch, revert, heal, OTA)
 ├── deploy/               # printer install, init script, optional LAN HTTPS, screen icon, k2eye installer
 ├── tools/                # filament catalog generator, macOS .app packager, screenshot helpers
-├── os/                   # openk2: the open printer stack
+├── os/                   # Go/C/sh openk2 stack (v0.2.0-go release + shared C k2screen)
 │   ├── core/             #   k2core (Go)
-│   ├── screen/           #   k2screen (C, LVGL 9, zig cc)
+│   ├── screen/           #   k2screen (C, LVGL 9, zig cc or arm-linux-gnueabihf-gcc)
 │   ├── media/            #   k2cam (Go, pion, gortsplib)
 │   ├── slicer/           #   OrcaSlicer, PrusaSlicer, Cura profiles, check_gcode.py
 │   ├── sensors/          #   optional ESP32 filament motion sensor firmware (feedwatch)
-│   └── system/           #   openk2 install/switch/revert (busybox sh) + tests
+│   └── system/           #   openk2 install/switch/revert (busybox sh), openk2-heal.init + tests
 ├── docs/
 │   ├── cleanroom/        # the clean-room specs
 │   ├── vision.md         # k2eye
@@ -1158,9 +1219,16 @@ through Moonraker when the watcher is on and a fail is confirmed.
 
 ## Building by hand
 
-**k2ctl.** Needs Go 1.22+, Node 18+, cmake, a C++ compiler, Qt 6 (Widgets, Network, and
-WebEngine for the webcam window), `unzip`, and sshpass if you don't have an SSH key on the
-printer.
+**Rust stack (`v0.2.0-rust`).** Needs Rust with the `armv7-unknown-linux-musleabihf` target and Node 18+ for the web dashboard:
+
+```bash
+cd web && npm install --no-audit --no-fund && npm run build && cd ..
+cd rust
+cargo test -p k2core -p k2cam -p k2ctl -p openk2
+cargo build --release --target armv7-unknown-linux-musleabihf -p k2core -p k2cam -p k2ctl -p openk2
+```
+
+**Go stack (`v0.2.0-go`).** Needs Go 1.22+, Node 18+, cmake, a C++ compiler, Qt 6 (Widgets, Network, and WebEngine for the webcam window), `unzip`, and sshpass if you don't have an SSH key on the printer.
 
 ```bash
 make web backend      # dashboard + a binary you can run on the desktop
@@ -1179,10 +1247,13 @@ make eye              # k2eye for this computer; make eye-install to set it up
 
 | Part | Needs | Build |
 |---|---|---|
-| k2core | Go | `make -C os/core arm` (static ARMv7), `go test -race ./...` in `os/core` |
-| k2screen | zig 0.13.0 (as the ARM C cross compiler), git, make, python3 | `make -C os/screen deps` once (LVGL v9.2.2 and cJSON v1.7.18, pinned), then `make -C os/screen arm`. A desktop simulator build renders every screen to PNG |
-| k2cam | Go | `make -C os/media arm`, `go test -race ./...` in `os/media` |
-| openk2 | sh, shellcheck (optional) | `os/system/tests/run.sh` runs 200+ checks against a fake printer tree |
+| k2core (Rust) | Rust + `armv7-unknown-linux-musleabihf` | `cargo build --release --target armv7-unknown-linux-musleabihf -p k2core` in `rust/` |
+| k2core (Go) | Go | `make -C os/core arm` (static ARMv7), `go test -race ./...` in `os/core` |
+| k2screen | `zig` 0.13.0 or `arm-linux-gnueabihf-gcc`, git, make, python3 | `make -C os/screen deps` once (LVGL v9.2.2 and cJSON v1.7.18, pinned), then `make -C os/screen arm` (or static `arm-linux-gnueabihf-gcc`). A desktop simulator build renders every screen to PNG |
+| k2cam (Rust) | Rust + `armv7-unknown-linux-musleabihf` | `cargo build --release --target armv7-unknown-linux-musleabihf -p k2cam` in `rust/` |
+| k2cam (Go) | Go | `make -C os/media arm`, `go test -race ./...` in `os/media` |
+| openk2 (Rust) | Rust + `armv7-unknown-linux-musleabihf` | `cargo build --release --target armv7-unknown-linux-musleabihf -p openk2` in `rust/` |
+| openk2 (sh) | sh, shellcheck (optional) | `os/system/tests/run.sh` runs 200+ checks against a fake printer tree |
 | slicer | Python 3 | `python3 os/slicer/check_gcode.py file.gcode` |
 
 **On a Mac** (how all of openk2 and k2eye were built): Go and Node from their official tarballs
@@ -1259,9 +1330,9 @@ shutdown that needs a power cycle anyway. Power-cycle the printer instead.
 
 | Issue | Where | Notes |
 |---|---|---|
-| Multi-color mid-print CFS swaps untested on the printer | openk2 | Single-slot CFS prints, `load_slot`, and load/unload are verified; multi-tool swaps are next |
 | Power-loss resume is off | k2core | On purpose until it's verified |
-| k2ctl's LAN HTTPS certificate expires 2026-12-09 | deploy | The box that renewed it is gone. Plain HTTP on 8085 keeps working |
+| `k2cam` runs ~27 fps with chamber light off | k2cam | UVC auto-exposure stretches frame time in a dark chamber; with the light on it approaches 30 fps |
+| k2ctl's LAN HTTPS certificate needs renewal when expired | deploy | Plain HTTP on 8085 keeps working if the cert lapses |
 
 ---
 
@@ -1336,15 +1407,17 @@ fails when both say fail.
 | [Klipper](https://www.klipper3d.org) and [Moonraker](https://github.com/Arksine/moonraker) | The printer firmware and API everything here talks to (Creality's builds ship on the K2) | GPL-3.0 |
 | [React](https://react.dev) and [Vite](https://vitejs.dev) | The dashboard | MIT |
 | [three.js](https://threejs.org) | The 3D toolpath view | MIT |
-| [gorilla/websocket](https://github.com/gorilla/websocket) | WebSockets in k2ctl, k2core and k2cam | BSD-2-Clause |
-| [Pion WebRTC](https://github.com/pion/webrtc) | k2eye's camera client and k2cam's WebRTC server | MIT |
-| [gortsplib](https://github.com/bluenviron/gortsplib) and [mediacommon](https://github.com/bluenviron/mediacommon) | k2cam's RTSP server and MP4 timelapse | MIT |
+| [Tokio](https://tokio.rs), [Axum](https://github.com/tokio-rs/axum), and [tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) | Async runtime, HTTP, and WebSockets in the Rust stack | MIT |
+| [webrtc-rs](https://github.com/webrtc-rs/webrtc) | Rust `k2cam` WebRTC server | MIT / Apache-2.0 |
+| [gorilla/websocket](https://github.com/gorilla/websocket) | WebSockets in the Go stack (`k2ctl`, `k2core`, `k2cam`) | BSD-2-Clause |
+| [Pion WebRTC](https://github.com/pion/webrtc) | k2eye's camera client and Go `k2cam`'s WebRTC server | MIT |
+| [gortsplib](https://github.com/bluenviron/gortsplib) and [mediacommon](https://github.com/bluenviron/mediacommon) | Go `k2cam`'s RTSP server and MP4 timelapse | MIT |
 | [LVGL](https://lvgl.io) v9.2.2 (with its bundled lodepng and TJpgDec) | k2screen | MIT (TJpgDec: ChaN's permissive license) |
 | [cJSON](https://github.com/DaveGamble/cJSON) v1.7.18 | k2screen | MIT |
 | [zig](https://ziglang.org) 0.13.0 | Cross-compiling k2screen to static ARMv7 | MIT |
 | [FFmpeg](https://ffmpeg.org) | k2eye decodes camera frames with it; k2cam uses the copy already on the printer for stills and the screen feed (not bundled) | LGPL/GPL |
 | [Qt 6](https://www.qt.io) | The tray app | LGPL-3.0 |
-| [Space Grotesk](https://fonts.google.com/specimen/Space+Grotesk) and [IBM Plex Mono](https://github.com/IBM/plex) | Dashboard fonts | OFL-1.1 |
+| [Oxanium](https://fonts.google.com/specimen/Oxanium), [Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans), and [JetBrains Mono](https://www.jetbrains.com/lp/mono/) (via `@fontsource-variable/*`) | Self-hosted dashboard variable fonts | OFL-1.1 |
 | [Montserrat](https://github.com/JulietaUla/Montserrat) (as bundled in LVGL) | k2screen font | OFL-1.1 |
 | [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer), [PrusaSlicer](https://github.com/prusa3d/PrusaSlicer), [Cura](https://github.com/Ultimaker/Cura) | The slicers our profiles are for (not bundled) | AGPL-3.0 / AGPL-3.0 / LGPL-3.0 |
 | [Open Source Everything](https://github.com/zz2007327-code/Open-Source-Everything) | Clean-room method (verify gate, labor log, similarity check) | MIT |

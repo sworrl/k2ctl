@@ -8,10 +8,11 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use k2_ota::{
-    apply_image, check_for_update, detect_active_slot, load_pending, manual_rollback,
+    apply_image, check_for_update, detect_active_slot, load_pending, manual_rollback, now_iso,
     perform_ota_update, verify_boot, BootHealth, BootVerifyOutcome, LiveSystemOps, OtaConfig,
     DEFAULT_OTA_DIR, DEFAULT_STATE_DIR,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const CLOUD_HOSTS: &[&str] = &[
@@ -98,6 +99,10 @@ enum Cmd {
     Revert,
     Uninstall,
     Boot,
+    Heal {
+        #[arg(long)]
+        recover_klipper: bool,
+    },
     CameraGuard,
     KlipperCheck,
     KlipperEnable {
@@ -941,6 +946,8 @@ async fn cmd_uninstall(ctx: &Ctx, http: &reqwest::Client) -> Result<()> {
 }
 
 fn cmd_boot(ctx: &Ctx) -> Result<()> {
+    // Always run update-awareness and autofix first, even in stock mode.
+    let _ = heal_all_sync(ctx);
     if ctx.mode() != "open" {
         return Ok(());
     }
@@ -954,6 +961,288 @@ fn cmd_boot(ctx: &Ctx) -> Result<()> {
     if !load_done.exists() && !ctx.dry_run {
         let _ = fs::write(&load_done, b"");
     }
+    Ok(())
+}
+
+const STOCK_KLIPPER_CFGS: &[&str] = &[
+    "sensorless.cfg",
+    "gcode_macro.cfg",
+    "printer_params.cfg",
+    "box.cfg",
+    "motor_control.cfg",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct FirmwareGuardState {
+    current_version: String,
+    previous_version: Option<String>,
+    active_slot: Option<String>,
+    updated_detected: bool,
+    checked_at: String,
+    last_update_at: Option<String>,
+    autofixes: Vec<String>,
+    vaulted_includes: Vec<String>,
+}
+
+fn read_cmd_trimmed(prog: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(prog).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+fn detect_firmware_version(ctx: &Ctx) -> (String, Option<String>) {
+    let ver = read_cmd_trimmed("fw_printenv", &["-n", "version"])
+        .or_else(|| {
+            let rel = fs::read_to_string(ctx.on_root("etc/openwrt_release")).ok()?;
+            rel.lines().find_map(|l| {
+                l.strip_prefix("DISTRIB_INFO=")
+                    .map(|v| v.trim().trim_matches('\'').trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "unknown".into());
+    let slot = read_cmd_trimmed("fw_printenv", &["-n", "root_partition"]);
+    (ver, slot)
+}
+
+fn is_stock_klipper_cfg(name: &str) -> bool {
+    STOCK_KLIPPER_CFGS.iter().any(|s| s.eq_ignore_ascii_case(name))
+}
+
+fn heal_klipper_includes(ctx: &Ctx, autofixes: &mut Vec<String>, vaulted: &mut Vec<String>) -> bool {
+    let mut repaired_include = false;
+    let Ok(cfg_text) = fs::read_to_string(&ctx.printer_cfg) else {
+        return false;
+    };
+    let cfg_dir = ctx
+        .printer_cfg
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let vault_dir = ctx.dir.join("klipper-vault");
+    let lib_dir = ctx.dir.join("klipper");
+    if !ctx.dry_run {
+        let _ = fs::create_dir_all(&vault_dir);
+    }
+
+    let mut cfg_changed = false;
+    let mut new_lines: Vec<String> = Vec::new();
+    for line in cfg_text.lines() {
+        let trimmed = line.trim();
+        let maybe_inc = if !trimmed.starts_with('#') && !trimmed.starts_with(';') {
+            trimmed
+                .strip_prefix("[include ")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .map(str::trim)
+        } else {
+            None
+        };
+        let Some(inc_name) = maybe_inc else {
+            new_lines.push(line.to_string());
+            continue;
+        };
+        if inc_name.contains('*') || inc_name.contains('?') {
+            new_lines.push(line.to_string());
+            continue;
+        }
+        let target = cfg_dir.join(inc_name);
+        if target.exists() {
+            if !is_stock_klipper_cfg(inc_name) {
+                let vault_copy = vault_dir.join(inc_name);
+                let needs_backup = match (fs::read(&target), fs::read(&vault_copy)) {
+                    (Ok(src_b), Ok(dst_b)) => src_b != dst_b,
+                    (Ok(_), Err(_)) => true,
+                    _ => false,
+                };
+                if needs_backup {
+                    if let Err(e) = ctx.copy_file(&target, &vault_copy, 0o644) {
+                        eprintln!("openk2 heal: backup {inc_name} failed: {e}");
+                    }
+                }
+                if !vaulted.iter().any(|v| v == inc_name) {
+                    vaulted.push(inc_name.to_string());
+                }
+            }
+            new_lines.push(line.to_string());
+            continue;
+        }
+
+        // Missing include: try restoring from klipper-vault/, then klipper/.
+        let vault_src = vault_dir.join(inc_name);
+        let lib_src = lib_dir.join(inc_name);
+        let restored_from = if vault_src.exists() {
+            Some((vault_src, "klipper-vault"))
+        } else if lib_src.exists() {
+            Some((lib_src, "klipper"))
+        } else {
+            None
+        };
+        if let Some((src, label)) = restored_from {
+            if ctx.copy_file(&src, &target, 0o644).is_ok() {
+                autofixes.push(format!("restored missing include {inc_name} from {label}"));
+                if !vaulted.iter().any(|v| v == inc_name) {
+                    vaulted.push(inc_name.to_string());
+                }
+                repaired_include = true;
+            }
+            new_lines.push(line.to_string());
+        } else {
+            // No backup exists: comment out the broken include so Klipper cannot halt on boot.
+            new_lines.push(format!("# openk2-autofix: missing after firmware update: {trimmed}"));
+            cfg_changed = true;
+            repaired_include = true;
+            autofixes.push(format!("commented out missing include {inc_name} in printer.cfg"));
+        }
+    }
+
+    if cfg_changed {
+        let backup = cfg_dir.join("printer.cfg.before-autofix");
+        if !backup.exists() {
+            let _ = ctx.copy_file(&ctx.printer_cfg, &backup, 0o644);
+        }
+        let mut updated = new_lines.join("\n");
+        updated.push('\n');
+        let _ = ctx.write_text(&ctx.printer_cfg, &updated, 0o644);
+    }
+
+    repaired_include
+}
+
+fn heal_system_overlay(ctx: &Ctx, autofixes: &mut Vec<String>) {
+    // Restore port-443 bind shim if firmware update wiped /lib or /etc/ld.so.preload.
+    let shim_src = ctx.on_root("mnt/UDISK/k2ctl/bindshim.so");
+    if shim_src.exists() {
+        let shim_dst = ctx.on_root("lib/k2ctl-bindshim.so");
+        if !shim_dst.exists() && ctx.copy_file(&shim_src, &shim_dst, 0o644).is_ok() {
+            autofixes.push("restored /lib/k2ctl-bindshim.so".into());
+        }
+        let preload = ctx.on_root("etc/ld.so.preload");
+        let existing = fs::read_to_string(&preload).unwrap_or_default();
+        if !existing.lines().any(|l| l.trim() == "/lib/k2ctl-bindshim.so") {
+            let mut next = existing;
+            if !next.is_empty() && !next.ends_with('\n') {
+                next.push('\n');
+            }
+            next.push_str("/lib/k2ctl-bindshim.so\n");
+            if ctx.write_text(&preload, &next, 0o644).is_ok() {
+                autofixes.push("restored /etc/ld.so.preload entry for k2ctl-bindshim.so".into());
+            }
+        }
+    }
+
+    // Restore init scripts from /mnt/UDISK/openk2/etc/ if wiped.
+    for init_name in ["openk2", "openk2-heal", "k2ctl"] {
+        let src = ctx.dir.join("etc").join(format!("{init_name}.init"));
+        let dst = ctx.on_root(&format!("etc/init.d/{init_name}"));
+        if src.exists() && !dst.exists() && ctx.copy_file(&src, &dst, 0o755).is_ok() {
+            autofixes.push(format!("restored /etc/init.d/{init_name}"));
+            svc_cmd(ctx, init_name, "enable");
+        }
+    }
+
+    // Restore /usr/sbin/openk2 symlink if missing.
+    let sbin_link = ctx.on_root("usr/sbin/openk2");
+    let openk2_bin = ctx.dir.join("bin/openk2");
+    if openk2_bin.exists() && !sbin_link.exists() && !ctx.dry_run {
+        if let Some(p) = sbin_link.parent() {
+            let _ = fs::create_dir_all(p);
+        }
+        if std::os::unix::fs::symlink(&openk2_bin, &sbin_link).is_ok() {
+            autofixes.push("restored /usr/sbin/openk2 symlink".into());
+        }
+    }
+
+    // In open mode, keep stock Creality services disabled and openk2 services enabled.
+    if ctx.mode() == "open" {
+        for s in ["app", "webrtc", "device_manager", "refresh_device_status"] {
+            if svc_present(ctx, s) && svc_enabled(ctx, s) {
+                svc_cmd(ctx, s, "disable");
+                autofixes.push(format!("disabled stock service {s} (open mode)"));
+            }
+        }
+        for s in ["openk2-heal", "openk2", "k2ctl"] {
+            if svc_present(ctx, s) && !svc_enabled(ctx, s) {
+                svc_cmd(ctx, s, "enable");
+                autofixes.push(format!("re-enabled service {s}"));
+            }
+        }
+    }
+}
+
+fn heal_all_sync(ctx: &Ctx) -> (FirmwareGuardState, bool) {
+    let state_path = ctx.state_dir.join("last_fw.json");
+    let prev: Option<FirmwareGuardState> = fs::read_to_string(&state_path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let (cur_ver, active_slot) = detect_firmware_version(ctx);
+    let now = now_iso();
+
+    let (previous_version, updated_detected, last_update_at) = match &prev {
+        Some(p) if p.current_version != cur_ver => {
+            (Some(p.current_version.clone()), true, Some(now.clone()))
+        }
+        Some(p) => (p.previous_version.clone(), false, p.last_update_at.clone()),
+        None => (None, false, None),
+    };
+
+    let mut autofixes: Vec<String> = Vec::new();
+    let mut vaulted_includes: Vec<String> = Vec::new();
+    let repaired_include = heal_klipper_includes(ctx, &mut autofixes, &mut vaulted_includes);
+    heal_system_overlay(ctx, &mut autofixes);
+
+    if updated_detected {
+        autofixes.insert(
+            0,
+            format!(
+                "firmware update detected: {} -> {}",
+                previous_version.as_deref().unwrap_or("unknown"),
+                cur_ver
+            ),
+        );
+    }
+
+    let state = FirmwareGuardState {
+        current_version: cur_ver,
+        previous_version,
+        active_slot,
+        updated_detected,
+        checked_at: now,
+        last_update_at,
+        autofixes,
+        vaulted_includes,
+    };
+
+    if let Ok(json) = serde_json::to_string_pretty(&state) {
+        let _ = ctx.write_text(&state_path, &(json + "\n"), 0o644);
+    }
+    (state, repaired_include)
+}
+
+async fn cmd_heal(ctx: &Ctx, http: &reqwest::Client, recover_klipper: bool) -> Result<()> {
+    let (mut state, repaired_include) = heal_all_sync(ctx);
+    if recover_klipper && repaired_include {
+        if let Ok(info) = moonraker_get(http, &ctx.moonraker, "/printer/info").await {
+            let st = info.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            let msg = info
+                .get("state_message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if st == "error" && msg.contains("Include file") {
+                if ctx.run_cmd("/etc/init.d/klipper", &["restart"]) {
+                    state
+                        .autofixes
+                        .push("restarted klipper after restoring missing include".into());
+                    let state_path = ctx.state_dir.join("last_fw.json");
+                    if let Ok(json) = serde_json::to_string_pretty(&state) {
+                        let _ = ctx.write_text(&state_path, &(json + "\n"), 0o644);
+                    }
+                }
+            }
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&state)?);
     Ok(())
 }
 
@@ -1171,8 +1460,10 @@ async fn cmd_ota(ctx: &Ctx, http: &reqwest::Client, sub: OtaCmd) -> Result<()> {
                 .and_then(|v| v.get("klippy_state").and_then(|s| s.as_str()))
                 == Some("ready");
             let proc_root = ctx.on_root("proc");
-            let k2core_ok = !pids_of_exact(&proc_root, "/mnt/UDISK/openk2/bin/k2core").is_empty();
-            let k2ctl_ok = !pids_of_exact(&proc_root, "/mnt/UDISK/k2ctl/k2ctl").is_empty();
+            let k2core_ok = !pids_of_exact(&proc_root, "/mnt/UDISK/openk2/bin/k2core").is_empty()
+                || !pids_of_exact(&proc_root, "/usr/lib/openk2/bin/k2core").is_empty();
+            let k2ctl_ok = !pids_of_exact(&proc_root, "/mnt/UDISK/k2ctl/k2ctl").is_empty()
+                || !pids_of_exact(&proc_root, "/usr/lib/openk2/bin/k2ctl").is_empty();
             let health = BootHealth {
                 klipper_ready,
                 moonraker_ok: moon_ok.is_ok(),
@@ -1223,6 +1514,7 @@ async fn main() -> Result<()> {
         Cmd::Revert => cmd_revert(&ctx, &http).await,
         Cmd::Uninstall => cmd_uninstall(&ctx, &http).await,
         Cmd::Boot => cmd_boot(&ctx),
+        Cmd::Heal { recover_klipper } => cmd_heal(&ctx, &http, recover_klipper).await,
         Cmd::CameraGuard => cmd_camera_guard(&ctx),
         Cmd::KlipperCheck => cmd_klipper_check(&ctx, &http).await,
         Cmd::KlipperEnable { names } => cmd_klipper_enable(&ctx, &http, &names).await,
@@ -1320,6 +1612,68 @@ mod tests {
         let restored = fs::read_to_string(dir.join("etc/hosts")).unwrap();
         assert!(!restored.contains(HOSTS_BEGIN));
         assert!(restored.contains("127.0.0.1 localhost"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn heal_vaults_restores_and_comments_missing_includes() {
+        let dir = std::env::temp_dir().join(format!("openk2-heal-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg_dir = dir.join("config");
+        let openk2_dir = dir.join("openk2");
+        let state_dir = openk2_dir.join("state");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+        fs::create_dir_all(dir.join("etc")).unwrap();
+        fs::write(dir.join("etc/openwrt_release"), "DISTRIB_INFO='fw-1.1.8.3'\n").unwrap();
+
+        let printer_cfg = cfg_dir.join("printer.cfg");
+        fs::write(
+            &printer_cfg,
+            "[include box.cfg]\n[include material_guard.cfg]\n[include ghost.cfg]\n",
+        )
+        .unwrap();
+        fs::write(cfg_dir.join("box.cfg"), "# stock\n").unwrap();
+        fs::write(cfg_dir.join("material_guard.cfg"), "# guard v1\n").unwrap();
+
+        let ctx = Ctx {
+            root: dir.clone(),
+            dry_run: false,
+            moonraker: "http://127.0.0.1:7125".into(),
+            dir: openk2_dir.clone(),
+            state_dir: state_dir.clone(),
+            ota_dir: openk2_dir.join("ota"),
+            printer_cfg: printer_cfg.clone(),
+        };
+
+        // First heal: vaults material_guard.cfg, comments out unbacked ghost.cfg
+        let (st1, repaired1) = heal_all_sync(&ctx);
+        assert!(repaired1);
+        assert_eq!(st1.current_version, "fw-1.1.8.3");
+        assert!(!st1.updated_detected);
+        assert!(openk2_dir.join("klipper-vault/material_guard.cfg").exists());
+        assert!(!openk2_dir.join("klipper-vault/box.cfg").exists());
+        let after1 = fs::read_to_string(&printer_cfg).unwrap();
+        assert!(after1.contains("# openk2-autofix: missing after firmware update: [include ghost.cfg]"));
+        assert!(cfg_dir.join("printer.cfg.before-autofix").exists());
+
+        // Simulate firmware update wiping material_guard.cfg and changing DISTRIB_INFO
+        fs::remove_file(cfg_dir.join("material_guard.cfg")).unwrap();
+        fs::write(dir.join("etc/openwrt_release"), "DISTRIB_INFO='fw-1.1.9.0'\n").unwrap();
+
+        let (st2, repaired2) = heal_all_sync(&ctx);
+        assert!(repaired2);
+        assert!(st2.updated_detected);
+        assert_eq!(st2.previous_version.as_deref(), Some("fw-1.1.8.3"));
+        assert_eq!(st2.current_version, "fw-1.1.9.0");
+        assert!(cfg_dir.join("material_guard.cfg").exists());
+        assert_eq!(
+            fs::read_to_string(cfg_dir.join("material_guard.cfg")).unwrap(),
+            "# guard v1\n"
+        );
+        assert!(st2.autofixes.iter().any(|m| m.contains("firmware update detected")));
+        assert!(st2.autofixes.iter().any(|m| m.contains("restored missing include material_guard.cfg")));
 
         let _ = fs::remove_dir_all(&dir);
     }

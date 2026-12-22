@@ -137,6 +137,8 @@ export const api = {
     request<{ ok: boolean }>('/api/ota/rollback', { method: 'POST', body: JSON.stringify({ confirm }) }),
   otaConfig: (patch: Partial<OtaConfig>) =>
     request<OtaConfig>('/api/ota/config', { method: 'POST', body: JSON.stringify(patch) }),
+  heal: () => request<Record<string, unknown>>('/api/heal'),
+  version: () => request<{ version: string; firmware_guard?: Record<string, unknown> }>('/api/version'),
 }
 
 /** GET /api/share: the publisher's settings (never the key) and its state. */
@@ -150,20 +152,35 @@ export type ShareState = {
 }
 
 /** Live status over the backend WebSocket, with polling as a fallback. */
-export function useStatus(): { status: Status | null; live: boolean; error: string | null } {
+export function useStatus(): {
+  status: Status | null
+  live: boolean
+  error: string | null
+  wsUrl: string
+  lastUpdateMs: number | null
+  msgCount: number
+  reconnect: () => void
+} {
   const [status, setStatus] = useState<Status | null>(null)
   const [live, setLive] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [lastUpdateMs, setLastUpdateMs] = useState<number | null>(null)
+  const [msgCount, setMsgCount] = useState(0)
   const wsRef = useRef<WebSocket | null>(null)
+  const reconnectRef = useRef<(() => void) | null>(null)
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  const wsUrl = `${proto}://${location.host}/api/ws`
 
   useEffect(() => {
     let closed = false
     let retry = 1000
     let pollTimer: number | undefined
+    let retryTimer: number | undefined
 
     const poll = async () => {
       try {
         setStatus(await api.status())
+        setLastUpdateMs(Date.now())
         setError(null)
       } catch (e) {
         setError((e as Error).message)
@@ -172,26 +189,56 @@ export function useStatus(): { status: Status | null; live: boolean; error: stri
 
     const connect = () => {
       if (closed) return
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-      const ws = new WebSocket(`${proto}://${location.host}/api/ws`)
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
+      const ws = new WebSocket(wsUrl)
       wsRef.current = ws
-      ws.onopen = () => { setLive(true); setError(null); retry = 1000; if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined } }
-      ws.onmessage = (ev) => { try { setStatus(JSON.parse(ev.data)) } catch { /* ignore */ } }
+      ws.onopen = () => {
+        setLive(true)
+        setError(null)
+        retry = 1000
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = undefined }
+      }
+      ws.onmessage = (ev) => {
+        try {
+          setStatus(JSON.parse(ev.data))
+          setLastUpdateMs(Date.now())
+          setMsgCount(c => c + 1)
+        } catch { /* ignore */ }
+      }
       ws.onclose = () => {
         setLive(false)
         if (closed) return
         if (!pollTimer) { void poll(); pollTimer = window.setInterval(poll, 3000) }
-        setTimeout(connect, retry)
+        retryTimer = window.setTimeout(connect, retry)
         retry = Math.min(retry * 2, 15000)
       }
       ws.onerror = () => ws.close()
     }
+
+    reconnectRef.current = () => {
+      if (closed) return
+      retry = 1000
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined }
+      if (wsRef.current) {
+        try { wsRef.current.close() } catch { /* ignore */ }
+      } else {
+        connect()
+      }
+    }
+
     void poll()
     connect()
-    return () => { closed = true; wsRef.current?.close(); if (pollTimer) clearInterval(pollTimer) }
-  }, [])
+    return () => {
+      closed = true
+      reconnectRef.current = null
+      wsRef.current?.close()
+      if (pollTimer) clearInterval(pollTimer)
+      if (retryTimer) clearTimeout(retryTimer)
+    }
+  }, [wsUrl])
 
-  return { status, live, error }
+  const reconnect = () => reconnectRef.current?.()
+  return { status, live, error, wsUrl, lastUpdateMs, msgCount, reconnect }
 }
 
 /** CSS background for a single color or a multi-color (rainbow) spool. */

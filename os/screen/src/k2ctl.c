@@ -17,6 +17,16 @@ static void apply_cfs(printer_t *p, const cJSON *cfs)
 {
     p->cfs_connected = jbool(cfs, "connected", false);
     copy_str(p->cfs_active, sizeof p->cfs_active, jstr(cfs, "active", ""));
+    memset(p->cfs_map, 0, sizeof p->cfs_map);
+    const cJSON *tmap = cJSON_GetObjectItemCaseSensitive(cfs, "tool_map");
+    if (cJSON_IsObject(tmap)) {
+        for (int t = 0; t < 16; t++) {
+            char key[8];
+            snprintf(key, sizeof key, "T%d%c", 1 + t / 4, 'A' + (t % 4));
+            const char *v = jstr(tmap, key, NULL);
+            if (v && v[0]) copy_str(p->cfs_map[t], sizeof p->cfs_map[t], v);
+        }
+    }
     const cJSON *boxes = cJSON_GetObjectItemCaseSensitive(cfs, "boxes");
     p->nbox = 0;
     const cJSON *b;
@@ -51,6 +61,11 @@ static void apply_status(const cJSON *j)
     printer_t *p = state_lock();
     p->k2ctl_up = true;
     p->light = jbool(j, "light", p->light);
+    const cJSON *pr = cJSON_GetObjectItemCaseSensitive(j, "printer");
+    if (cJSON_IsObject(pr)) {
+        const char *m = jstr(pr, "model", NULL);
+        if (m && m[0]) copy_str(p->model, sizeof p->model, m);
+    }
     const cJSON *fc = cJSON_GetObjectItemCaseSensitive(j, "fan_ctrl");
     if (cJSON_IsObject(fc)) {
         const cJSON *f;

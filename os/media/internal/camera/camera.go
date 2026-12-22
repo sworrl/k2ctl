@@ -82,7 +82,7 @@ func New(cfg Config, h *hub.Hub) *Camera {
 		cfg.StallTimeout = 5 * time.Second
 	}
 	if cfg.FPS <= 0 {
-		cfg.FPS = 15
+		cfg.FPS = 30
 	}
 	src := "v4l2"
 	if cfg.File != "" {

@@ -97,12 +97,60 @@ static int load_sink(void *u, const char *buf, size_t n)
 static void request_render(void);
 static void request_orbit(void);
 
+// Resolve each tool's color through the live CFS tool_map (e.g. T1A -> T1B) so the screen
+// shows the filaments actually loaded/printed rather than the slicer's original model colors.
+static bool sync_tool_colors(toolpath_t *t, const printer_t *p, bool active)
+{
+    if (!t) return false;
+    uint32_t resolved[TP_MAX_TOOLS];
+    memcpy(resolved, t->gcode_color, sizeof resolved);
+    int ntool = t->ngcode_color;
+
+    if (active) {
+        if (p->cfs_connected && p->cfs_enable != 0) {
+            for (int i = 0; i < TP_MAX_TOOLS; i++) {
+                char vlabel[8];
+                snprintf(vlabel, sizeof vlabel, "T%d%c", 1 + i / 4, 'A' + (i % 4));
+                const char *phys = p->cfs_map[i][0] ? p->cfs_map[i] : vlabel;
+                bool found = false;
+                uint32_t col = 0;
+                for (int bi = 0; bi < p->nbox && !found; bi++) {
+                    const cfs_box_t *bx = &p->box[bi];
+                    for (int si = 0; si < bx->nslots; si++) {
+                        const cfs_slot_t *sl = &bx->slot[si];
+                        if (sl->state != 0 && !strcmp(sl->label, phys)) {
+                            col = sl->color;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) {
+                    resolved[i] = col;
+                    if (i + 1 > ntool) ntool = i + 1;
+                }
+            }
+        } else if (p->cfs_enable == 0 && p->rack_known) {
+            resolved[0] = p->rack_color;
+            if (ntool < 1) ntool = 1;
+        }
+    }
+
+    if (ntool == t->ntool_color && !memcmp(resolved, t->tool_color, sizeof resolved))
+        return false;
+    memcpy(t->tool_color, resolved, sizeof t->tool_color);
+    t->ntool_color = ntool;
+    return true;
+}
+
 static void took_toolpath(toolpath_t *t, const char *path)
 {
     prof_mark("toolpath loaded");
     tp_free(tp);
     tp = t;
     copy_str(tp_path, sizeof tp_path, path);
+    bool active = last.filename[0] && strcmp(last.pstate, "standby") != 0 && !strcmp(path, last.filename);
+    sync_tool_colors(tp, &last, active);
     load_err[0] = 0;
     drawn = trail_start = 0;
     drawn_layer = -1;
@@ -790,6 +838,12 @@ void model_update(const printer_t *p)
         vis(marker, false);
         mk_on = false;
         return;
+    }
+
+    if (!rendering && !orb_busy && sync_tool_colors(tp, p, job_active)) {
+        orb_detail_done = false;
+        request_render();
+        request_orbit();
     }
 
     // growth: the frame clock paints it smoothly while effects run, else here in one step

@@ -519,57 +519,397 @@ static void marker_step(uint32_t t)
 }
 
 // ---- transitions ----
-// The content swaps at once (one page render, the same as with no effect) and a thin cyan
-// band sweeps across the content area in the direction of travel. Each frame of the sweep
-// only redraws the band's own strip, about 30 px wide.
-static lv_obj_t *wipe;
-static uint32_t wipe_last;
+// True live organic transition: snapshots the old and new pages, generates two unique
+// conjugate-symmetric 64-point IFFT waveforms per wipe, and sweeps an organic glowing
+// boundary across the content area. One side shows the live new screen, the other side
+// holds the old screen, and only the moving strip (prev_bx..cur_bx + glow) is repainted
+// each frame so it stays fast on Cortex-A7.
+#define FFT_N 64
+
+typedef struct {
+    lv_obj_t *img;
+    lv_image_dsc_t dsc;
+    uint32_t *old_px;
+    uint32_t *new_px;
+    uint32_t *comp_px;
+    int16_t *prev_bx;
+    int16_t *cur_bx;
+    int w, h;
+    int dir;
+    int amp;
+    int glow_r;
+    float wave_a[FFT_N];
+    float wave_b[FFT_N];
+    uint32_t last_ms;
+    bool cleaning;
+} wipe_state_t;
+
+static wipe_state_t *active_wipe;
+static uint32_t wipe_seq;
+
+static uint32_t xorshift32(uint32_t *s)
+{
+    uint32_t x = *s;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *s = x;
+    return x;
+}
+
+static float rand_f(uint32_t *s)
+{
+    return (float)(xorshift32(s) & 0x00ffffffu) / (float)0x01000000u;
+}
+
+// 64-point in-place radix-2 Cooley-Tukey inverse FFT.
+static void ifft64(float *re, float *im)
+{
+    int j = 0;
+    for (int i = 1; i < FFT_N; i++) {
+        int bit = FFT_N >> 1;
+        while (j & bit) { j ^= bit; bit >>= 1; }
+        j ^= bit;
+        if (i < j) {
+            float tr = re[i]; re[i] = re[j]; re[j] = tr;
+            float ti = im[i]; im[i] = im[j]; im[j] = ti;
+        }
+    }
+    for (int len = 2; len <= FFT_N; len <<= 1) {
+        float ang = 2.0f * (float)M_PI / (float)len;
+        float wlen_r = cosf(ang), wlen_i = sinf(ang);
+        for (int i = 0; i < FFT_N; i += len) {
+            float wr = 1.0f, wi = 0.0f;
+            int half = len >> 1;
+            for (int k = 0; k < half; k++) {
+                float ur = re[i + k], ui = im[i + k];
+                float vr = re[i + k + half] * wr - im[i + k + half] * wi;
+                float vi = re[i + k + half] * wi + im[i + k + half] * wr;
+                re[i + k] = ur + vr;
+                im[i + k] = ui + vi;
+                re[i + k + half] = ur - vr;
+                im[i + k + half] = ui - vi;
+                float nwr = wr * wlen_r - wi * wlen_i;
+                wi = wr * wlen_i + wi * wlen_r;
+                wr = nwr;
+            }
+        }
+    }
+    for (int i = 0; i < FFT_N; i++) {
+        re[i] /= (float)FFT_N;
+        im[i] /= (float)FFT_N;
+    }
+}
+
+// Synthesizes a smooth organic waveform from randomized conjugate-symmetric FFT bins
+// with 1 / k^1.35 spectral decay, normalized to [-1, 1].
+static void gen_fft_wave(float *out, uint32_t *rng)
+{
+    float re[FFT_N] = { 0 }, im[FFT_N] = { 0 };
+    for (int k = 1; k <= 10; k++) {
+        float amp = (0.35f + 0.65f * rand_f(rng)) / powf((float)k, 1.35f);
+        float ph = rand_f(rng) * 2.0f * (float)M_PI;
+        float cr = amp * cosf(ph);
+        float ci = amp * sinf(ph);
+        re[k] = cr;
+        im[k] = ci;
+        re[FFT_N - k] = cr;
+        im[FFT_N - k] = -ci;
+    }
+    ifft64(re, im);
+    float mean = 0.0f;
+    for (int i = 0; i < FFT_N; i++) mean += re[i];
+    mean /= (float)FFT_N;
+    float peak = 0.001f;
+    for (int i = 0; i < FFT_N; i++) {
+        float v = re[i] - mean;
+        if (fabsf(v) > peak) peak = fabsf(v);
+    }
+    for (int i = 0; i < FFT_N; i++)
+        out[i] = (re[i] - mean) / peak;
+}
+
+static inline float sample_wave(const float *w, float pos)
+{
+    float x = pos * (float)FFT_N;
+    int i0 = ((int)floorf(x)) & (FFT_N - 1);
+    int i1 = (i0 + 1) & (FFT_N - 1);
+    float f = x - floorf(x);
+    return w[i0] * (1.0f - f) + w[i1] * f;
+}
+
+static inline uint32_t lerp_rgb(uint32_t a, uint32_t b, float t)
+{
+    int ar = (int)((a >> 16) & 255), ag = (int)((a >> 8) & 255), ab = (int)(a & 255);
+    int br = (int)((b >> 16) & 255), bg = (int)((b >> 8) & 255), bb = (int)(b & 255);
+    int r = ar + (int)((br - ar) * t);
+    int g = ag + (int)((bg - ag) * t);
+    int bl = ab + (int)((bb - ab) * t);
+    return (uint32_t)((r << 16) | (g << 8) | bl);
+}
+
+static inline uint32_t edge_color(float yf, float phase)
+{
+    float u = yf * 1.4f + phase * 0.6f;
+    u -= floorf(u);
+    if (u < 0.333f) return lerp_rgb(C_ACCENT, C_SPEC5, u * 3.0f);
+    if (u < 0.666f) return lerp_rgb(C_SPEC5, C_SPEC1, (u - 0.333f) * 3.0f);
+    return lerp_rgb(C_SPEC1, C_ACCENT, (u - 0.666f) * 3.0f);
+}
+
+static inline uint32_t blend_rgb(uint32_t dst, uint32_t src, int alpha)
+{
+    if (alpha <= 0) return dst;
+    if (alpha >= 256) return 0xff000000u | src;
+    uint32_t rb = (((src & 0xff00ffu) * (uint32_t)alpha + (dst & 0xff00ffu) * (uint32_t)(256 - alpha)) >> 8) & 0xff00ffu;
+    uint32_t gg = (((src & 0x00ff00u) * (uint32_t)alpha + (dst & 0x00ff00u) * (uint32_t)(256 - alpha)) >> 8) & 0x00ff00u;
+    return 0xff000000u | rb | gg;
+}
+
+static uint32_t *snapshot_over_bg(lv_obj_t *obj, int w, int h)
+{
+    lv_draw_buf_t *db = lv_snapshot_take(obj, LV_COLOR_FORMAT_ARGB8888);
+    if (!db || !db->data) {
+        if (db) lv_draw_buf_destroy(db);
+        return NULL;
+    }
+    uint32_t *out = malloc((size_t)w * (size_t)h * 4);
+    if (!out) {
+        lv_draw_buf_destroy(db);
+        return NULL;
+    }
+    const uint32_t bg = 0xff000000u | C_BG;
+    for (int i = 0; i < w * h; i++) out[i] = bg;
+    int sw = (int)db->header.w < w ? (int)db->header.w : w;
+    int sh = (int)db->header.h < h ? (int)db->header.h : h;
+    int stride_px = (int)(db->header.stride / 4);
+    const uint32_t *src = (const uint32_t *)db->data;
+    for (int y = 0; y < sh; y++) {
+        const uint32_t *srow = src + (size_t)y * (size_t)stride_px;
+        uint32_t *drow = out + (size_t)y * (size_t)w;
+        for (int x = 0; x < sw; x++) {
+            uint32_t p = srow[x];
+            int a = (int)((p >> 24) & 255);
+            if (a == 255) drow[x] = p;
+            else if (a > 0) drow[x] = blend_rgb(bg, p & 0x00ffffffu, a + 1);
+        }
+    }
+    lv_draw_buf_destroy(db);
+    return out;
+}
+
+static void wipe_free_data(wipe_state_t *ws)
+{
+    free(ws->old_px);
+    free(ws->new_px);
+    free(ws->comp_px);
+    free(ws->prev_bx);
+    free(ws->cur_bx);
+    free(ws);
+}
 
 static void wipe_cb(void *var, int32_t v)
 {
-    lv_obj_set_x(var, v);
+    wipe_state_t *ws = var;
+    if (!ws || ws->cleaning || !ws->img) return;
+    float t = (float)v / 1024.0f;
+    float pad = (float)(ws->amp + ws->glow_r + 2);
+    float cx = ws->dir >= 0
+        ? (-pad + ((float)ws->w + 2.0f * pad) * t)
+        : ((float)ws->w + pad - ((float)ws->w + 2.0f * pad) * t);
+    float env = 0.35f + 0.65f * sinf(t * (float)M_PI);
+    float inv_h = ws->h > 1 ? 1.0f / (float)(ws->h - 1) : 1.0f;
+    float inv_gr = ws->glow_r > 0 ? 1.0f / (float)ws->glow_r : 1.0f;
+
+    int x_lo = ws->w, x_hi = 0;
+    for (int y = 0; y < ws->h; y++) {
+        float yf = (float)y * inv_h;
+        // Blend between the two FFT waveforms as the curve sweeps so the edge ripples organically.
+        float wa = sample_wave(ws->wave_a, yf * 0.85f + t * 0.15f);
+        float wb = sample_wave(ws->wave_b, yf * 0.85f - t * 0.20f + 1.0f);
+        float disp = (float)ws->amp * env * (wa * (1.0f - t) + wb * t);
+        int bx = (int)lroundf(cx + disp);
+        ws->cur_bx[y] = (int16_t)bx;
+
+        int lo = (bx < ws->prev_bx[y] ? bx : ws->prev_bx[y]) - ws->glow_r - 2;
+        int hi = (bx > ws->prev_bx[y] ? bx : ws->prev_bx[y]) + ws->glow_r + 2;
+        if (lo < 0) lo = 0;
+        if (hi >= ws->w) hi = ws->w - 1;
+        if (lo < x_lo) x_lo = lo;
+        if (hi > x_hi) x_hi = hi;
+
+        if (lo <= hi) {
+            uint32_t *drow = ws->comp_px + (size_t)y * (size_t)ws->w;
+            const uint32_t *orow = ws->old_px + (size_t)y * (size_t)ws->w;
+            const uint32_t *nrow = ws->new_px + (size_t)y * (size_t)ws->w;
+            uint32_t ecol = edge_color(yf, t);
+            for (int x = lo; x <= hi; x++) {
+                uint32_t base = ws->dir >= 0 ? (x < bx ? nrow[x] : orow[x]) : (x > bx ? nrow[x] : orow[x]);
+                int d = abs(x - bx);
+                if (d <= ws->glow_r) {
+                    if (d <= 1) {
+                        uint32_t core = lerp_rgb(ecol, 0xffffffu, d == 0 ? 0.72f : 0.35f);
+                        drow[x] = 0xff000000u | core;
+                    } else {
+                        float fall = 1.0f - (float)d * inv_gr;
+                        int a = (int)(fall * fall * (ws->glow_r >= 12 ? 210.0f : 155.0f));
+                        drow[x] = blend_rgb(base, ecol, a);
+                    }
+                } else {
+                    drow[x] = base;
+                }
+            }
+        }
+        ws->prev_bx[y] = (int16_t)bx;
+    }
+
+    if (x_lo <= x_hi) {
+        lv_area_t coords, dirty;
+        lv_obj_get_coords(ws->img, &coords);
+        dirty.x1 = coords.x1 + x_lo;
+        dirty.y1 = coords.y1;
+        dirty.x2 = coords.x1 + x_hi;
+        dirty.y2 = coords.y1 + ws->h - 1;
+        lv_image_cache_drop(&ws->dsc);
+        lv_obj_invalidate_area(ws->img, &dirty);
+    }
+
     uint32_t now = now_ms();
-    active_ms += now - wipe_last < 100 ? now - wipe_last : 0;   // counts toward the governor
-    wipe_last = now;
+    active_ms += now - ws->last_ms < 100 ? now - ws->last_ms : 0;
+    ws->last_ms = now;
 }
 
-static void wipe_done(lv_anim_t *a) { lv_obj_delete(a->var); wipe = NULL; }
+static void wipe_cancel(void)
+{
+    wipe_state_t *ws = active_wipe;
+    if (!ws) return;
+    active_wipe = NULL;
+    ws->cleaning = true;
+    lv_anim_delete(ws, wipe_cb);
+    if (ws->img) {
+        lv_image_cache_drop(&ws->dsc);
+        lv_obj_t *img = ws->img;
+        ws->img = NULL;
+        lv_obj_delete(img);
+    }
+    wipe_free_data(ws);
+}
+
+static void wipe_deleted(lv_event_t *e)
+{
+    wipe_state_t *ws = lv_event_get_user_data(e);
+    if (!ws || ws->cleaning) return;
+    if (active_wipe == ws) active_wipe = NULL;
+    ws->cleaning = true;
+    lv_anim_delete(ws, wipe_cb);
+    ws->img = NULL;
+    wipe_free_data(ws);
+}
+
+static void wipe_done(lv_anim_t *a)
+{
+    wipe_state_t *ws = a->var;
+    if (!ws || ws->cleaning) return;
+    if (active_wipe == ws) active_wipe = NULL;
+    ws->cleaning = true;
+    if (ws->img) {
+        lv_image_cache_drop(&ws->dsc);
+        lv_obj_t *img = ws->img;
+        ws->img = NULL;
+        lv_obj_delete(img);
+    }
+    wipe_free_data(ws);
+}
 
 void fx_transition(lv_obj_t *oldp, lv_obj_t *newp, int dir)
 {
-    if (oldp && oldp != newp) vis(oldp, false);
-    vis(newp, true);
-    if (wipe) { lv_anim_delete(wipe, NULL); lv_obj_delete(wipe); wipe = NULL; }
-    if (level == FX_BASIC || shed >= 2 || !oldp || oldp == newp || hal_blanked()) return;
-    static lv_grad_dsc_t g;
-    if (!g.stops_count) {
-        g.dir = LV_GRAD_DIR_HOR;
-        g.stops_count = 3;
-        for (int i = 0; i < 3; i++) { g.stops[i].color = lv_color_hex(C_ACCENT); g.stops[i].frac = (uint8_t)(i * 127); }
-        g.stops[0].opa = 0; g.stops[1].opa = 150; g.stops[2].opa = 0;
+    wipe_cancel();
+    if (level == FX_BASIC || shed >= 2 || !oldp || oldp == newp || hal_blanked()) {
+        if (oldp && oldp != newp) vis(oldp, false);
+        vis(newp, true);
+        return;
     }
+
     lv_obj_t *content = lv_obj_get_parent(newp);
+    lv_obj_update_layout(content);
     int w = lv_obj_get_width(content), h = lv_obj_get_height(content);
-    int bw = level == FX_FULL ? 28 : 6;
-    wipe = mk_box(content);
-    lv_obj_add_flag(wipe, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
-    lv_obj_set_size(wipe, bw, h);
-    if (level == FX_FULL) {
-        lv_obj_set_style_bg_grad(wipe, &g, 0);
-        lv_obj_set_style_bg_opa(wipe, LV_OPA_COVER, 0);
-    } else {
-        lv_obj_set_style_bg_color(wipe, lv_color_hex(C_ACCENT), 0);
-        lv_obj_set_style_bg_opa(wipe, 120, 0);
+    if (w <= 0 || h <= 0) {
+        vis(oldp, false);
+        vis(newp, true);
+        return;
     }
-    wipe_last = now_ms();
+
+    // Snapshot old screen before hiding it, then swap and snapshot new screen.
+    uint32_t *old_px = snapshot_over_bg(oldp, w, h);
+    vis(oldp, false);
+    vis(newp, true);
+    uint32_t *new_px = snapshot_over_bg(newp, w, h);
+    uint32_t *comp_px = malloc((size_t)w * (size_t)h * 4);
+    int16_t *prev_bx = malloc((size_t)h * sizeof(int16_t));
+    int16_t *cur_bx = malloc((size_t)h * sizeof(int16_t));
+    if (!old_px || !new_px || !comp_px || !prev_bx || !cur_bx) {
+        free(old_px);
+        free(new_px);
+        free(comp_px);
+        free(prev_bx);
+        free(cur_bx);
+        return;
+    }
+
+    memcpy(comp_px, old_px, (size_t)w * (size_t)h * 4);
+    int init_x = dir >= 0 ? -1 : w;
+    for (int y = 0; y < h; y++) prev_bx[y] = cur_bx[y] = (int16_t)init_x;
+
+    wipe_state_t *ws = calloc(1, sizeof *ws);
+    if (!ws) {
+        free(old_px);
+        free(new_px);
+        free(comp_px);
+        free(prev_bx);
+        free(cur_bx);
+        return;
+    }
+    ws->old_px = old_px;
+    ws->new_px = new_px;
+    ws->comp_px = comp_px;
+    ws->prev_bx = prev_bx;
+    ws->cur_bx = cur_bx;
+    ws->w = w;
+    ws->h = h;
+    ws->dir = dir;
+    ws->amp = level == FX_FULL ? 36 : 24;
+    ws->glow_r = level == FX_FULL ? 14 : 8;
+    ws->last_ms = now_ms();
+
+    uint32_t seed = now_ms() ^ (++wipe_seq * 2654435761u) ^ 0x9e3779b9u;
+    if (!seed) seed = 1;
+    gen_fft_wave(ws->wave_a, &seed);
+    gen_fft_wave(ws->wave_b, &seed);
+
+    ws->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    ws->dsc.header.cf = LV_COLOR_FORMAT_XRGB8888;
+    ws->dsc.header.w = (uint32_t)w;
+    ws->dsc.header.h = (uint32_t)h;
+    ws->dsc.header.stride = (uint32_t)w * 4;
+    ws->dsc.data_size = (uint32_t)w * (uint32_t)h * 4;
+    ws->dsc.data = (const uint8_t *)ws->comp_px;
+
+    ws->img = lv_image_create(content);
+    lv_obj_add_flag(ws->img, LV_OBJ_FLAG_IGNORE_LAYOUT | LV_OBJ_FLAG_FLOATING);
+    lv_obj_remove_flag(ws->img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(ws->img, 0, 0);
+    lv_obj_set_size(ws->img, w, h);
+    lv_image_set_src(ws->img, &ws->dsc);
+    lv_obj_add_event_cb(ws->img, wipe_deleted, LV_EVENT_DELETE, ws);
+
+    active_wipe = ws;
     lv_anim_t a;
     lv_anim_init(&a);
-    lv_anim_set_var(&a, wipe);
+    lv_anim_set_var(&a, ws);
     lv_anim_set_exec_cb(&a, wipe_cb);
-    if (dir >= 0) lv_anim_set_values(&a, -bw, w);
-    else lv_anim_set_values(&a, w, -bw);
-    lv_anim_set_duration(&a, 200);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_values(&a, 0, 1024);
+    lv_anim_set_duration(&a, level == FX_FULL ? 360 : 240);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_set_completed_cb(&a, wipe_done);
     lv_anim_start(&a);
 }

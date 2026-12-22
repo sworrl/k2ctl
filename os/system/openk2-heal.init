@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+# openk2-heal: firmware update detector and autofixer.
+# Runs at S50 (before S54klipper_mcu and S55klipper) so any custom printer.cfg
+# includes wiped by a Creality firmware update are restored from
+# /mnt/UDISK/openk2/klipper-vault/ before Klipper parses printer.cfg.
+START=50
+USE_PROCD=0
+
+OPENK2_DIR=/mnt/UDISK/openk2
+OPENK2_ROM_BIN=/usr/lib/openk2/bin
+
+start() {
+    for i in $(seq 1 15); do [ -d "$OPENK2_DIR" ] && break; sleep 2; done
+    BIN="$OPENK2_DIR/bin/openk2"
+    if [ -x "$OPENK2_ROM_BIN/openk2" ]; then
+        BIN="$OPENK2_ROM_BIN/openk2"
+    fi
+    [ -x "$BIN" ] || return 0
+    "$BIN" heal >/tmp/openk2-heal.log 2>&1 || true
+}

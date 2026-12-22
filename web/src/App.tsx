@@ -16,19 +16,31 @@ import OtaCard from './components/OtaCard'
 import Backdrop from './components/Backdrop'
 import { fxInfo, setFx, type Fx } from './tier'
 import SlotDialog from './components/SlotDialog'
+import StatusModal, { type StatusModalKind } from './components/StatusModal'
 import { Spotlight, Toasts, Confetti, CardTilt } from './components/Fx'
+
+function modelIconSrc(model?: string): string {
+  const m = (model || '').toLowerCase()
+  if (m.includes('plus') || m.includes('f008')) return '/models/k2-plus.png'
+  if (m.includes('pro') || m.includes('f012')) return '/models/k2-pro.png'
+  return '/models/k2.png'
+}
 
 export default function App() {
   const fx = fxInfo()
-  const { status, live, error } = useStatus()
+  const { status, live, error, wsUrl, lastUpdateMs, msgCount, reconnect } = useStatus()
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [editing, setEditing] = useState<{ box: Box; slot: Slot } | null>(null)
+  const [modal, setModal] = useState<StatusModalKind | null>(null)
+  const [iconFallback, setIconFallback] = useState(false)
 
   useEffect(() => { api.profiles().then(setProfiles).catch(() => setProfiles([])) }, [])
+  useEffect(() => { setIconFallback(false) }, [status?.printer.model])
 
   const p = status?.printer
   const jobState = status?.job.state || 'standby'
-  const online = !!status && (status.sources.moonraker || status.sources.cxws)
+  const deviceOk = !!(status && (status.sources.cxws || status.sources.k2core))
+  const online = !!(status && (status.sources.moonraker || deviceOk))
 
   return (
     <div className={`shell ${jobState}`}>
@@ -39,22 +51,45 @@ export default function App() {
       <header className={`hero ${jobState}`}>
         <div className="hero-aurora" aria-hidden><i /><i /><i /></div>
         <div className="hero-inner">
-          <img className="appicon" src="/favicon.png" alt="k2ctl" />
+          <img
+            className="appicon"
+            src={iconFallback ? '/favicon.png' : modelIconSrc(p?.model)}
+            alt={p?.model || 'k2ctl'}
+            onError={() => setIconFallback(true)}
+          />
           <div className="who">
             <h1 className="shine">{p?.name || p?.hostname || 'K2'}</h1>
             <div className="sub">{p?.model || 'Creality K2'}{p?.klipper ? ` · Klipper ${p.klipper}` : ''}</div>
           </div>
-          <div className="hero-state" data-state={status ? (online ? jobState : 'offline') : 'nolink'}>
+          <button
+            type="button"
+            className="hero-state hero-btn"
+            data-state={status ? (online ? jobState : 'offline') : 'nolink'}
+            onClick={() => setModal('job')}
+            title="View print and stage status"
+          >
             <span className="word">{status ? (online ? jobState : 'offline') : 'no link'}</span>
-            {jobState === 'printing' && status && !status.stage?.setup && <span className="hero-pct">{status.job.progress.toFixed(0)}<small>%</small></span>}
-            {online && status?.stage && status.stage.group !== 'idle' && status.stage.group !== 'printing' &&
-              <span className="hero-stage" data-group={status.stage.group} title={status.stage.detail || ''}>{status.stage.text}</span>}
+            <span className="hero-meta">
+              {jobState === 'printing' && status && !status.stage?.setup && <span className="hero-pct">{status.job.progress.toFixed(0)}<small>%</small></span>}
+              {online && status?.stage && status.stage.group !== 'idle' && status.stage.group !== 'printing' &&
+                <span className="hero-stage" data-group={status.stage.group} title={status.stage.detail || ''}>{status.stage.text}</span>}
+              <span className="hero-cue">details</span>
+            </span>
+          </button>
+          <div className="status-cluster" role="group" aria-label="Connection status">
+            <button type="button" className={`status-chip ${status?.sources.moonraker ? 'ok' : 'bad'}`} onClick={() => setModal('moonraker')} title="Moonraker and Klipper diagnostics">
+              <i className={`dot ${status?.sources.moonraker ? 'on' : ''}`} />
+              <span>Moonraker</span>
+            </button>
+            <button type="button" className={`status-chip ${deviceOk ? 'ok' : 'bad'}`} onClick={() => setModal('device')} title="Device socket, k2core, and CFS status">
+              <i className={`dot ${deviceOk ? 'on' : ''}`} />
+              <span>Device</span>
+            </button>
+            <button type="button" className={`status-chip ${live ? 'ok' : 'bad'}`} onClick={() => setModal('live')} title="Live WebSocket feed and theme settings">
+              <i className={`dot ${live ? 'on' : ''}`} />
+              <span>Live</span>
+            </button>
           </div>
-          <span className="pill quiet hide-sm" title="Moonraker / device socket / live updates">
-            <i className={`dot ${status?.sources.moonraker ? 'on' : ''}`} /> Moonraker
-            <i className={`dot ${status?.sources.cxws ? 'on' : ''}`} /> Device
-            <i className={`dot ${live ? 'on' : ''}`} /> Live
-          </span>
         </div>
         <div className="hero-energy" aria-hidden />
       </header>
@@ -86,6 +121,7 @@ export default function App() {
       )}
 
       <div className="foot"><a href="https://falcontechnix.com" target="_blank" rel="noreferrer"><img src="/ft-logo.webp" alt="Falcon Technix" /></a><span>k2ctl</span><span>a Falcon Technix tool</span>
+        <button type="button" className="btn small foot-theme" onClick={() => setModal('live')}>Theme &amp; Live</button>
         <label className="fx-pick" title={`auto picks ${fx.auto}: ${fx.reason}`}>effects
           <select value={fx.forced ? fx.tier : 'auto'} onChange={e => setFx(e.target.value as Fx | 'auto')}>
             <option value="auto">auto ({fx.auto})</option><option value="full">full</option><option value="lite">lite</option><option value="basic">basic</option>
@@ -96,6 +132,19 @@ export default function App() {
       {editing && status && (
         <SlotDialog box={editing.box} slot={editing.slot} profiles={profiles} printing={jobState === 'printing'}
           onClose={() => setEditing(null)} />
+      )}
+      {modal && (
+        <StatusModal
+          kind={modal}
+          status={status}
+          live={live}
+          error={error}
+          wsUrl={wsUrl}
+          lastUpdateMs={lastUpdateMs}
+          msgCount={msgCount}
+          onReconnect={reconnect}
+          onClose={() => setModal(null)}
+        />
       )}
     </div>
   )

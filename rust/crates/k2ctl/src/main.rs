@@ -24,7 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch, RwLock};
 
 use crate::server::{build_router, initial_history, run_ota_check, AppState};
-use crate::state::{build_status, Status};
+use crate::state::{apply_k2core_overlay, build_status, K2CoreSnapshot, Status};
 use crate::store::{BayStore, Catalog, JobStore, MotionSample, ShareStore};
 use crate::tls::load_tls_acceptor;
 
@@ -41,7 +41,7 @@ struct Cli {
     tls_key: PathBuf,
     #[arg(long, default_value = "ws://127.0.0.1:7125/websocket")]
     moonraker: String,
-    #[arg(long, default_value = "http://127.0.0.1:8086")]
+    #[arg(long, default_value = "http://127.0.0.1:8000")]
     k2cam: String,
     #[arg(long, default_value = "/mnt/UDISK/k2ctl")]
     data_dir: PathBuf,
@@ -115,6 +115,7 @@ async fn main() -> Result<()> {
         .user_agent(concat!("k2ctl/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
+    let k2core_snap = Arc::new(RwLock::new(K2CoreSnapshot::default()));
     let state = AppState {
         moon: Arc::clone(&moon),
         k2cam_base: cli.k2cam.clone(),
@@ -126,6 +127,7 @@ async fn main() -> Result<()> {
         temps: Arc::new(RwLock::new(temps_init)),
         motion: Arc::new(RwLock::new(motion_init)),
         status: Arc::new(RwLock::new(Status::default())),
+        k2core: Arc::clone(&k2core_snap),
         ws_tx,
         ota_cfg: Arc::new(RwLock::new(ota_cfg)),
         ota_status: Arc::new(RwLock::new(ota_status)),
@@ -135,6 +137,11 @@ async fn main() -> Result<()> {
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    // One-shot startup firmware update check and autofix via openk2.
+    tokio::spawn(async {
+        let _ = server::run_openk2_heal(true).await;
+    });
 
     let sub_moon = Arc::clone(&moon);
     let sub_store = Arc::clone(&state_store);
@@ -186,15 +193,41 @@ async fn main() -> Result<()> {
     let mut poll_shutdown = shutdown_rx.clone();
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut tick_n: u64 = 0;
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
                     let sn = poll_store.snapshot();
                     let connected = poll_state.moon.is_connected();
-                    let next = {
+                    if connected && tick_n % 2 == 0 {
+                        match poll_state
+                            .moon
+                            .call_extension(
+                                "k2core",
+                                "k2core_status",
+                                serde_json::json!({}),
+                                Duration::from_secs(3),
+                            )
+                            .await
+                        {
+                            Ok(val) => {
+                                *poll_state.k2core.write().await =
+                                    K2CoreSnapshot::from_status_json(&val);
+                            }
+                            Err(_) => {
+                                *poll_state.k2core.write().await = K2CoreSnapshot::default();
+                            }
+                        }
+                    } else if !connected {
+                        *poll_state.k2core.write().await = K2CoreSnapshot::default();
+                    }
+                    tick_n = tick_n.wrapping_add(1);
+                    let core = poll_state.k2core.read().await.clone();
+                    let mut next = {
                         let prev = poll_state.status.read().await;
                         build_status(&prev, &sn, connected, &poll_state.catalog, &poll_state.bays)
                     };
+                    apply_k2core_overlay(&mut next, &core);
                     let now_unix = Utc::now().timestamp();
                     {
                         let mut th = poll_state.temps.write().await;
@@ -310,7 +343,7 @@ async fn main() -> Result<()> {
                                 let io = TokioIo::new(tls_stream);
                                 let hyper_svc = TowerToHyperService::new(svc);
                                 let _ = HttpServerBuilder::new(TokioExecutor::new())
-                                    .serve_connection(io, hyper_svc)
+                                    .serve_connection_with_upgrades(io, hyper_svc)
                                     .await;
                             });
                         }

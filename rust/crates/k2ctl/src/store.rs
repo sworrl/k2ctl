@@ -217,6 +217,22 @@ impl Catalog {
         }
         Ok(removed)
     }
+
+    pub fn reload(&self) -> Result<usize> {
+        let list = if self.path.exists() {
+            let bytes = std::fs::read(&self.path)
+                .with_context(|| format!("read profiles catalog {}", self.path.display()))?;
+            let mut items: Vec<Profile> = serde_json::from_slice(&bytes)
+                .with_context(|| format!("parse profiles catalog {}", self.path.display()))?;
+            normalize_profiles(&mut items);
+            items
+        } else {
+            Vec::new()
+        };
+        let n = list.len();
+        *self.list.write().unwrap() = list;
+        Ok(n)
+    }
 }
 
 fn normalize_profiles(list: &mut [Profile]) {
@@ -230,11 +246,14 @@ fn normalize_profiles(list: &mut [Profile]) {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BayOverride {
-    #[serde(rename = "box")]
+    #[serde(default, rename = "box")]
     pub box_id: i32,
+    #[serde(default)]
     pub slot: i32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colors: Vec<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
 }
@@ -247,13 +266,27 @@ pub struct BayStore {
 impl BayStore {
     pub fn load(path: impl AsRef<Path>) -> Result<Arc<Self>> {
         let path = path.as_ref().to_path_buf();
-        let map = if path.exists() {
+        let mut map: HashMap<String, BayOverride> = HashMap::new();
+        if path.exists() {
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("read bay overrides {}", path.display()))?;
-            serde_json::from_slice(&bytes).unwrap_or_default()
-        } else {
-            HashMap::new()
-        };
+            if let Ok(raw) = serde_json::from_slice::<HashMap<String, BayOverride>>(&bytes) {
+                for (k, mut v) in raw {
+                    if let Some((b_str, s_str)) = k.split_once('/') {
+                        // Legacy Go format: "0/0" = external rack, "1/s".."4/s" = CFS 1..4.
+                        // Rust format uses "4:0" for external rack and "0:s".."3:s" for CFS 1..4.
+                        if let (Ok(gb), Ok(gs)) = (b_str.parse::<i32>(), s_str.parse::<i32>()) {
+                            let rb = if gb == 0 { 4 } else { gb - 1 };
+                            v.box_id = rb;
+                            v.slot = gs;
+                            map.entry(format!("{rb}:{gs}")).or_insert(v);
+                            continue;
+                        }
+                    }
+                    map.insert(k, v);
+                }
+            }
+        }
         Ok(Arc::new(Self {
             path,
             map: RwLock::new(map),
@@ -261,17 +294,19 @@ impl BayStore {
     }
 
     pub fn get(&self, box_id: i32, slot: i32) -> Option<BayOverride> {
-        self.map
-            .read()
-            .unwrap()
-            .get(&format!("{box_id}:{slot}"))
+        let g = self.map.read().unwrap();
+        g.get(&format!("{box_id}:{slot}"))
+            .or_else(|| {
+                let gb = if box_id == 4 { 0 } else { box_id + 1 };
+                g.get(&format!("{gb}/{slot}"))
+            })
             .cloned()
     }
 
     pub fn set(&self, entry: BayOverride) -> Result<()> {
         let mut g = self.map.write().unwrap();
         let key = format!("{}:{}", entry.box_id, entry.slot);
-        if entry.profile.is_empty() && entry.notes.is_empty() {
+        if entry.profile.is_empty() && entry.colors.is_empty() && entry.notes.is_empty() {
             g.remove(&key);
         } else {
             g.insert(key, entry);
@@ -408,13 +443,126 @@ pub struct JobStore {
     inner: RwLock<PersistedLedger>,
 }
 
+fn parse_jobs_json(bytes: &[u8]) -> PersistedLedger {
+    if let Ok(p) = serde_json::from_slice::<PersistedLedger>(bytes) {
+        return p;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return PersistedLedger::default();
+    };
+    let settings = val
+        .get("settings")
+        .and_then(|s| serde_json::from_value::<CostSettings>(s.clone()).ok())
+        .unwrap_or_default();
+    let mut jobs = Vec::new();
+    let as_i64 = |v: Option<&serde_json::Value>| -> i64 {
+        v.and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f.round() as i64)))
+            .unwrap_or(0)
+    };
+    let as_opt_i64 = |v: Option<&serde_json::Value>| -> Option<i64> {
+        v.and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f.round() as i64)))
+    };
+    let parse_one = |id_fallback: &str, obj: &serde_json::Value| -> Option<JobRecord> {
+        let file = obj.get("file")?.as_str()?.to_string();
+        let id = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id_fallback)
+            .to_string();
+        let title = obj
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&file)
+            .to_string();
+        let status = obj
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("completed")
+            .to_string();
+        let meter_obj = obj.get("meter");
+        let meter = JobMeter {
+            secs: as_i64(meter_obj.and_then(|m| m.get("secs"))),
+            bed_duty_s: meter_obj
+                .and_then(|m| m.get("bed_duty_s"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            hot_duty_s: meter_obj
+                .and_then(|m| m.get("hot_duty_s"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+        };
+        let materials = obj
+            .get("materials")
+            .and_then(|m| serde_json::from_value::<Vec<JobMaterial>>(m.clone()).ok())
+            .unwrap_or_default();
+        Some(JobRecord {
+            id,
+            file,
+            title,
+            status,
+            start: as_i64(obj.get("start")),
+            end: as_opt_i64(obj.get("end")),
+            total_s: as_i64(obj.get("total_s")),
+            print_s: as_i64(obj.get("print_s")),
+            filament_mm: obj
+                .get("filament_mm")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            bed_c: obj.get("bed_c").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            nozzle_c: obj.get("nozzle_c").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            slicer_s: as_opt_i64(obj.get("slicer_s")),
+            height_mm: obj.get("height_mm").and_then(|v| v.as_f64()),
+            thumb: obj
+                .get("thumb")
+                .or_else(|| obj.get("has_thumb"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            exists: obj.get("exists").and_then(|v| v.as_bool()).unwrap_or(true),
+            materials,
+            meter,
+            g: obj.get("g").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            kwh: obj.get("kwh").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            filament_cost: obj
+                .get("filament_cost")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            energy_cost: obj
+                .get("energy_cost")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+            cost: obj.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            measured_pct: as_i64(obj.get("measured_pct")) as i32,
+        })
+    };
+    match val.get("jobs") {
+        Some(serde_json::Value::Array(arr)) => {
+            for item in arr {
+                if let Some(j) = parse_one("", item) {
+                    jobs.push(j);
+                }
+            }
+        }
+        Some(serde_json::Value::Object(map)) => {
+            for (k, item) in map {
+                if let Some(j) = parse_one(k, item) {
+                    jobs.push(j);
+                }
+            }
+        }
+        _ => {}
+    }
+    jobs.sort_by(|a, b| b.start.cmp(&a.start));
+    PersistedLedger { settings, jobs }
+}
+
 impl JobStore {
     pub fn load(path: impl AsRef<Path>) -> Result<Arc<Self>> {
         let path = path.as_ref().to_path_buf();
         let data = if path.exists() {
             let bytes = std::fs::read(&path)
                 .with_context(|| format!("read job ledger {}", path.display()))?;
-            serde_json::from_slice::<PersistedLedger>(&bytes).unwrap_or_default()
+            parse_jobs_json(&bytes)
         } else {
             PersistedLedger::default()
         };
@@ -567,6 +715,262 @@ impl JobStore {
             }
         }
     }
+
+    pub fn thumb_path(&self, id: &str) -> Option<PathBuf> {
+        if id.is_empty()
+            || id.contains('/')
+            || id.contains('\\')
+            || id.contains("..")
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return None;
+        }
+        let parent = self.path.parent()?;
+        for dir in ["thumbs", "job_thumbs"] {
+            for ext in ["png", "jpg"] {
+                let cand = parent.join(dir).join(format!("{id}.{ext}"));
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn estimate(&self, name: &str, head: &str, tail: &str) -> serde_json::Value {
+        let (settings, factor, factor_jobs) = {
+            let g = self.inner.read().unwrap();
+            let mut ratios = Vec::new();
+            for j in &g.jobs {
+                if (j.status == "completed" || j.status == "complete")
+                    && j.slicer_s.unwrap_or(0) > 300
+                    && j.total_s > 0
+                {
+                    let r = j.total_s as f64 / j.slicer_s.unwrap() as f64;
+                    if (0.7..2.5).contains(&r) {
+                        ratios.push(r);
+                    }
+                }
+            }
+            let (f, n) = if ratios.len() < 3 {
+                (1.08, ratios.len())
+            } else {
+                ratios.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                (ratios[ratios.len() / 2], ratios.len())
+            };
+            (g.settings.clone(), f, n)
+        };
+
+        let mut grams = 0.0f64;
+        let mut mm = 0.0f64;
+        let mut slicer_s = 0.0f64;
+        let mut bed_c = 0.0f64;
+        let mut nozzle_c = 0.0f64;
+        let mut mat_type = String::new();
+        let mut mat_source = String::new();
+
+        for text in [head, tail] {
+            for raw in text.lines() {
+                let line = raw.trim();
+                let Some(body) = line.strip_prefix(';').map(str::trim) else {
+                    continue;
+                };
+                let Some((k, v)) = body.split_once('=') else {
+                    continue;
+                };
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                match key.as_str() {
+                    "filament used [g]" | "total filament used [g]" => {
+                        let sum: f64 = val
+                            .split(',')
+                            .filter_map(|p| p.trim().parse::<f64>().ok())
+                            .sum();
+                        if sum > 0.0 && grams == 0.0 {
+                            grams = sum;
+                        }
+                    }
+                    "filament used [mm]" => {
+                        let sum: f64 = val
+                            .split(',')
+                            .filter_map(|p| p.trim().parse::<f64>().ok())
+                            .sum();
+                        if sum > 0.0 && mm == 0.0 {
+                            mm = sum;
+                        }
+                    }
+                    "filament_type" => {
+                        if mat_type.is_empty() {
+                            if let Some(first) = val.split([';', ',']).next() {
+                                let t = first.trim().trim_matches('"').to_ascii_uppercase();
+                                if !t.is_empty() {
+                                    mat_type = t;
+                                    mat_source = "gcode".into();
+                                }
+                            }
+                        }
+                    }
+                    "estimated printing time (normal mode)"
+                    | "estimated printing time (silent mode)" => {
+                        if slicer_s == 0.0 {
+                            slicer_s = parse_slicer_duration(val);
+                        }
+                    }
+                    "bed_temperature"
+                    | "first_layer_bed_temperature"
+                    | "hot_plate_temp"
+                    | "textured_plate_temp" => {
+                        if bed_c == 0.0 {
+                            if let Some(first) = val.split([',', ';']).next() {
+                                if let Ok(t) = first.trim().parse::<f64>() {
+                                    if t > 0.0 {
+                                        bed_c = t;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "nozzle_temperature" | "first_layer_temperature" | "temperature" => {
+                        if nozzle_c == 0.0 {
+                            if let Some(first) = val.split([',', ';']).next() {
+                                if let Ok(t) = first.trim().parse::<f64>() {
+                                    if t > 0.0 {
+                                        nozzle_c = t;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if grams == 0.0 && mm > 0.0 {
+            grams = mm * 0.00298;
+        }
+        if mat_type.is_empty() {
+            let upper_name = name.to_ascii_uppercase();
+            for cand in ["PETG", "ABS", "ASA", "TPU", "PA", "PC", "PLA"] {
+                if upper_name.contains(cand) {
+                    mat_type = cand.into();
+                    mat_source = "filename".into();
+                    break;
+                }
+            }
+            if mat_type.is_empty() {
+                mat_type = "PLA".into();
+                mat_source = "default".into();
+            }
+        }
+        let price_kg = settings
+            .price_per_kg
+            .get(&mat_type)
+            .copied()
+            .unwrap_or(settings.default_kg);
+        let filament_cost = (grams / 1000.0) * price_kg;
+        let total_s = slicer_s * factor;
+        let avg_w = settings.base_w
+            + if bed_c > 30.0 {
+                settings.bed_w * 0.35
+            } else {
+                0.0
+            }
+            + if nozzle_c > 60.0 {
+                settings.hotend_w * 0.7
+            } else {
+                0.0
+            };
+        let kwh = (total_s / 3600.0) * (avg_w / 1000.0);
+        let energy_cost = kwh * settings.kwh_price;
+        let cost = filament_cost + energy_cost;
+
+        let mut warnings = Vec::new();
+        if grams == 0.0 && mm == 0.0 {
+            warnings.push("no filament lengths in the file; is it sliced gcode?".to_string());
+        }
+        if slicer_s == 0.0 {
+            warnings.push("no slicer time in the file, so no electricity estimate".to_string());
+        }
+        if mat_source != "gcode" {
+            warnings.push(format!(
+                "material type {mat_type} guessed from the {mat_source}"
+            ));
+        }
+
+        let title = name
+            .rsplit('/')
+            .next()
+            .unwrap_or(name)
+            .strip_suffix(".gcode")
+            .or_else(|| name.rsplit('/').next().unwrap_or(name).strip_suffix(".gco"))
+            .unwrap_or_else(|| name.rsplit('/').next().unwrap_or(name))
+            .replace('_', " ");
+
+        let density = match mat_type.as_str() {
+            "PETG" => 1.27,
+            "ABS" => 1.04,
+            "ASA" => 1.07,
+            "TPU" => 1.21,
+            "PA" => 1.14,
+            "PC" => 1.20,
+            _ => 1.24,
+        };
+        let materials = if grams > 0.0 || mm > 0.0 {
+            vec![JobMaterial {
+                material_type: mat_type,
+                name: String::new(),
+                color: String::new(),
+                density,
+                mm,
+                g: grams,
+                gcode_price_kg: None,
+                price_kg,
+                cost: filament_cost,
+                source: mat_source,
+            }]
+        } else {
+            Vec::new()
+        };
+
+        serde_json::json!({
+            "name": name,
+            "title": title,
+            "materials": materials,
+            "g": grams,
+            "filament_cost": filament_cost,
+            "slicer_s": slicer_s,
+            "total_s": total_s,
+            "time_factor": factor,
+            "factor_jobs": factor_jobs,
+            "kwh": kwh,
+            "energy_cost": energy_cost,
+            "cost": cost,
+            "bed_c": bed_c,
+            "nozzle_c": nozzle_c,
+            "currency": settings.currency,
+            "warnings": warnings,
+        })
+    }
+}
+
+fn parse_slicer_duration(s: &str) -> f64 {
+    let mut total = 0.0;
+    for tok in s.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if let Some(v) = lower.strip_suffix('d') {
+            total += v.parse::<f64>().unwrap_or(0.0) * 86400.0;
+        } else if let Some(v) = lower.strip_suffix('h') {
+            total += v.parse::<f64>().unwrap_or(0.0) * 3600.0;
+        } else if let Some(v) = lower.strip_suffix('m') {
+            total += v.parse::<f64>().unwrap_or(0.0) * 60.0;
+        } else if let Some(v) = lower.strip_suffix('s') {
+            total += v.parse::<f64>().unwrap_or(0.0);
+        }
+    }
+    total
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
@@ -877,10 +1281,36 @@ mod tests {
             box_id: 0,
             slot: 1,
             profile: "polymaker-petg".into(),
+            colors: Vec::new(),
             notes: "dried".into(),
         })
         .unwrap();
         assert_eq!(bays.get(0, 1).unwrap().profile, "polymaker-petg");
+
+        let go_bays_path = dir.join("go_bays.json");
+        std::fs::write(
+            &go_bays_path,
+            r##"{"0/0":{"profile":"tpu-rack","colors":["#111111","#222222"]},"1/1":{"profile":"rainbow-pla","colors":["#ff0000","#00ff00"]}}"##,
+        )
+        .unwrap();
+        let go_bays = BayStore::load(&go_bays_path).unwrap();
+        assert_eq!(go_bays.get(4, 0).unwrap().profile, "tpu-rack");
+        assert_eq!(go_bays.get(4, 0).unwrap().colors.len(), 2);
+        assert_eq!(go_bays.get(0, 1).unwrap().profile, "rainbow-pla");
+        assert_eq!(go_bays.get(0, 1).unwrap().colors, vec!["#ff0000", "#00ff00"]);
+
+        let go_jobs_path = dir.join("go_jobs.json");
+        std::fs::write(
+            &go_jobs_path,
+            r#"{"settings":{"currency":"$","kwh_price":0.17,"hotend_w":70,"bed_w":700,"base_w":40,"ambient_c":22,"default_kg":20,"price_per_kg":{"PLA":18}},"jobs":{"000001":{"id":"000001","file":"a.gcode","title":"A","status":"completed","start":1788404483.6,"end":1788408105.2,"total_s":3621.6,"print_s":3581.7,"filament_mm":6778.5,"bed_c":50,"nozzle_c":220,"thumb":true,"g":20.2,"cost":0.5}}}"#,
+        )
+        .unwrap();
+        let go_jobs = JobStore::load(&go_jobs_path).unwrap();
+        let snap = go_jobs.snapshot();
+        assert_eq!(snap.totals.jobs, 1);
+        assert_eq!(snap.jobs[0].id, "000001");
+        assert_eq!(snap.jobs[0].start, 1788404484);
+        assert!(snap.jobs[0].thumb);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -159,6 +159,32 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
   const jobFile = status.job.file
   const printingThis = !!path && path === jobFile && (status.job.state === 'printing' || status.job.state === 'paused')
 
+  const effectiveColors = useMemo(() => {
+    const base = result?.colors ?? []
+    if (!result || !printingThis || !status.cfs.connected || !status.cfs.enabled) return base
+    const out = base.slice()
+    const slots = new Map<string, string>()
+    for (const b of status.cfs.boxes) {
+      for (const s of b.slots) {
+        if (s.state !== 0 && s.color) slots.set(s.label, s.color)
+      }
+    }
+    const tmap = status.cfs.tool_map || {}
+    for (let i = 0; i < 16; i++) {
+      const vlabel = `T${1 + Math.floor(i / 4)}${'ABCD'[i % 4]}`
+      const phys = tmap[vlabel] || vlabel
+      const col = slots.get(phys)
+      if (col) out[i] = col
+    }
+    return out
+  }, [result, printingThis, status.cfs.connected, status.cfs.enabled, status.cfs.boxes, status.cfs.tool_map])
+
+  const effectiveColorsKey = effectiveColors.join(',')
+  const effectiveResult = useMemo(
+    () => (result ? { ...result, colors: effectiveColors } : null),
+    [result, effectiveColorsKey],
+  )
+
   useEffect(() => { api.files().then(setFiles).catch(() => setFiles([])) }, [])
   // default to the running job's file, else the newest file
   useEffect(() => { if (!path) setPath(jobFile || files[0]?.path || '') }, [jobFile, files, path])
@@ -397,7 +423,7 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
     if (result && result.pos.length) {
       const g = new THREE.BufferGeometry()
       g.setAttribute('position', new THREE.BufferAttribute(result.pos, 3))
-      g.setAttribute('color', new THREE.BufferAttribute(colorsFor(result, mode), 3))
+      g.setAttribute('color', new THREE.BufferAttribute(colorsFor(effectiveResult || result, mode), 3))
       const lines = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true }))
       // additive ghost of the same geometry gives a cheap bloom without post-processing;
       // dense models stack the additive passes, so fade it with segment count
@@ -413,6 +439,17 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
     t.track.onPath = false; t.track.cum = null; t.track.layer = -1
     t.fit()
   }, [result, mode])
+
+  // recolor in place when live CFS tool_map or slot colors change (keeps camera angle)
+  useEffect(() => {
+    const t = three.current
+    if (!t?.lines || !effectiveResult || mode !== 'tool') return
+    const attr = t.lines.geometry.getAttribute('color') as THREE.BufferAttribute | undefined
+    if (!attr) return
+    attr.copyArray(colorsFor(effectiveResult, mode))
+    attr.needsUpdate = true
+    t.frame()
+  }, [effectiveColorsKey, mode])
 
   // follow the printer's layer while this file prints
   useEffect(() => {
@@ -490,13 +527,13 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
   }, [printingThis])
 
   const legend = useMemo(() => {
-    if (!result) return []
+    if (!effectiveResult) return []
     if (mode === 'tool') {
-      const seen = new Set<number>(); for (let i = 0; i < result.tool.length; i += 97) seen.add(result.tool[i]); seen.add(result.tool[0] ?? 0)
-      return [...seen].sort().map(t => ({ name: `T${t}${result.header.filamentTypes?.[t] ? ` ${result.header.filamentTypes[t]}` : ''}`, color: result.colors[t] || TOOL_FALLBACK[t % TOOL_FALLBACK.length] }))
+      const seen = new Set<number>(); for (let i = 0; i < effectiveResult.tool.length; i += 97) seen.add(effectiveResult.tool[i]); seen.add(effectiveResult.tool[0] ?? 0)
+      return [...seen].sort().map(t => ({ name: `T${t}${effectiveResult.header.filamentTypes?.[t] ? ` ${effectiveResult.header.filamentTypes[t]}` : ''}`, color: effectiveResult.colors[t] || TOOL_FALLBACK[t % TOOL_FALLBACK.length] }))
     }
-    return result.types.map(n => ({ name: n, color: TYPE_COLORS[n] || '#8d98aa' }))
-  }, [result, mode])
+    return effectiveResult.types.map(n => ({ name: n, color: TYPE_COLORS[n] || '#8d98aa' }))
+  }, [effectiveResult, mode])
 
   const h = result?.header
   return (
@@ -514,7 +551,7 @@ export default function ModelCard({ status, className = '' }: { status: Status; 
       </h2>
       <div className="model-body">
         <div className="model-view" ref={mount}>
-          {noGL && <FlatView result={result} layer={layer} mode={mode} colorsFor={colorsFor} />}
+          {noGL && <FlatView result={effectiveResult} layer={layer} mode={mode} colorsFor={colorsFor} />}
           {(progress || error) && <div className="model-msg">{error ? `Could not load: ${error}` : `Reading gcode ${progress}`}</div>}
           {!path && <div className="model-msg">No gcode files on the printer yet.</div>}
           {h?.thumbnail && <img className="model-thumb" src={h.thumbnail} alt="" title="slicer preview" />}

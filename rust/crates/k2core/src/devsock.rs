@@ -8,15 +8,18 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, Multipart, Path as AxumPath, Query, State,
+    WebSocketUpgrade,
+};
+use axum::http::{header, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{body::Body, Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use k2_proto::cfs::CfsView;
+use k2_proto::cfs::{generic_name, parse_slot, CfsView};
 use k2_proto::devsock_types::{parse_modify_material, ModifyMaterialMsg};
-use k2_proto::printer::{as_float, PrinterSnapshot};
+use k2_proto::printer::{as_float, as_string, PrinterSnapshot};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
@@ -136,13 +139,7 @@ impl DevServer {
             .route("/ws", get(ws_upgrade))
             .with_state(Arc::clone(&self));
 
-        let http_router = Router::new()
-            .route("/info", get(http_info))
-            .route("/upload", post(http_upload))
-            .route("/upload/{*name}", post(http_upload_named))
-            .route("/downloads/gcode/{*path}", get(http_dl_gcode))
-            .route("/downloads/humbnail/{*path}", get(http_dl_thumb))
-            .with_state(Arc::clone(&self));
+        let http_router = Arc::clone(&self).http_router();
 
         let ws_srv = tokio::spawn(async move {
             match tokio::net::TcpListener::bind(ws_addr).await {
@@ -175,6 +172,19 @@ impl DevServer {
         let _ = shutdown.changed().await;
         ws_srv.abort();
         http_srv.abort();
+    }
+
+    pub fn http_router(self: Arc<Self>) -> Router {
+        Router::new()
+            .route("/info", get(http_info))
+            .route("/upload", post(http_upload).layer(DefaultBodyLimit::disable()))
+            .route(
+                "/upload/*name",
+                post(http_upload_named).layer(DefaultBodyLimit::disable()),
+            )
+            .route("/downloads/gcode/*path", get(http_dl_gcode))
+            .route("/downloads/humbnail/*path", get(http_dl_thumb))
+            .with_state(self)
     }
 
     fn allowed_ip(&self, ip: IpAddr) -> bool {
@@ -306,6 +316,7 @@ impl DevServer {
             "curPosition": pos_str,
             "cfsConnect": if sn.str("box", "state") == "connect" { 1 } else { 0 },
             "model": "F021",
+            "modelVersion": model_version_string(),
             "hostname": host,
             "webrtcSupport": 1,
             "err": err,
@@ -315,6 +326,7 @@ impl DevServer {
             "fanCase": if c_pct > 0 { 1 } else { 0 },
             "auxiliaryFanPct": a_pct,
             "fanAuxiliary": if a_pct > 0 { 1 } else { 0 },
+            "boxsInfo": boxs_info(&sn),
         })
     }
 
@@ -720,6 +732,22 @@ async fn handle_ws_conn(srv: Arc<DevServer>, from: String, socket: WebSocket) {
     }
 }
 
+fn model_version_string() -> String {
+    static VER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VER.get_or_init(|| {
+        let fw = std::process::Command::new("fw_printenv")
+            .args(["-n", "version"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1.1.8.3".into());
+        format!("printer hw ver:;printer sw ver:;DWIN hw ver:CR0CN200400C10;DWIN sw ver:{fw};")
+    })
+    .clone()
+}
+
 async fn http_info(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(srv): State<Arc<DevServer>>,
@@ -733,8 +761,11 @@ async fn http_info(
         ("OPENK2".into(), "00:00:00:00:00:00".into())
     };
     Json(json!({
-        "model": "K2",
-        "modelVersion": "CR-K2 Pro",
+        "model": "F021",
+        "modelVersion": model_version_string(),
+        "version": "1.0.0",
+        "videoPort": 8000,
+        "wssPort": srv.cfg.ws_port,
         "hostname": hostname(),
         "sn": sn,
         "mac": mac,
@@ -752,25 +783,137 @@ async fn http_upload(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(srv): State<Arc<DevServer>>,
     Query(q): Query<UploadQuery>,
-    body: Body,
+    req: Request<Body>,
 ) -> impl IntoResponse {
-    let name = q.filename.unwrap_or_else(|| "upload.gcode".into());
-    handle_upload(srv, addr.ip(), &name, body).await
+    handle_upload(srv, addr.ip(), q.filename.as_deref(), req).await
 }
 
 async fn http_upload_named(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     State(srv): State<Arc<DevServer>>,
     AxumPath(name): AxumPath<String>,
-    body: Body,
+    req: Request<Body>,
 ) -> impl IntoResponse {
-    handle_upload(srv, addr.ip(), &name, body).await
+    handle_upload(srv, addr.ip(), Some(name.as_str()), req).await
 }
 
-async fn handle_upload(srv: Arc<DevServer>, ip: IpAddr, raw_name: &str, body: Body) -> axum::response::Response {
+async fn handle_upload(
+    srv: Arc<DevServer>,
+    ip: IpAddr,
+    preferred_name: Option<&str>,
+    req: Request<Body>,
+) -> axum::response::Response {
     if !srv.allowed_ip(ip) || !srv.cfg.allow_upload {
         return (StatusCode::FORBIDDEN, Json(json!({"error": "upload disabled"}))).into_response();
     }
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    if content_type
+        .to_ascii_lowercase()
+        .starts_with("multipart/form-data")
+    {
+        let mut mp = match Multipart::from_request(req, &srv).await {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!("devsock upload from {ip} invalid multipart ({content_type}): {e}");
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": format!("invalid multipart body: {e}")})),
+                )
+                    .into_response();
+            }
+        };
+        loop {
+            let mut field = match mp.next_field().await {
+                Ok(Some(f)) => f,
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::warn!("devsock upload from {ip} next_field error: {e}");
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": format!("multipart field error: {e}")})),
+                    )
+                        .into_response();
+                }
+            };
+            let field_fname = field.file_name().map(str::to_string);
+            let is_file_field = field_fname.is_some()
+                || (preferred_name.is_some() && field.name() == Some("file"));
+            if !is_file_field {
+                continue;
+            }
+            let Some(raw_name) = preferred_name
+                .filter(|s| !s.trim().is_empty())
+                .or(field_fname.as_deref())
+            else {
+                continue;
+            };
+            let Some(name) = safe_name(raw_name) else {
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad filename"})))
+                    .into_response();
+            };
+            let dest = PathBuf::from(&srv.gcodes).join(&name);
+            let tmp = dest.with_extension("gcode.tmp");
+            let Ok(mut f) = tokio::fs::File::create(&tmp).await else {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "create failed"})),
+                )
+                    .into_response();
+            };
+            let mut written: u64 = 0;
+            loop {
+                match field.chunk().await {
+                    Ok(Some(bytes)) => {
+                        if f.write_all(&bytes).await.is_err() {
+                            let _ = tokio::fs::remove_file(&tmp).await;
+                            return (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({"error": "write failed"})),
+                            )
+                                .into_response();
+                        }
+                        written += bytes.len() as u64;
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!(
+                            "devsock upload from {ip} chunk error on {name} after {written} bytes: {e}"
+                        );
+                        let _ = tokio::fs::remove_file(&tmp).await;
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({"error": format!("multipart stream error: {e}")})),
+                        )
+                            .into_response();
+                    }
+                }
+            }
+            let _ = f.flush().await;
+            drop(f);
+            if tokio::fs::rename(&tmp, &dest).await.is_err() {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "rename failed"})),
+                )
+                    .into_response();
+            }
+            tracing::info!("devsock upload ok: {name} ({written} bytes) from {ip}");
+            return Json(json!({"ok": true, "filename": name})).into_response();
+        }
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "no file part in multipart upload"})),
+        )
+            .into_response();
+    }
+
+    let raw_name = preferred_name.unwrap_or("upload.gcode");
     let Some(name) = safe_name(raw_name) else {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad filename"}))).into_response();
     };
@@ -779,22 +922,31 @@ async fn handle_upload(srv: Arc<DevServer>, ip: IpAddr, raw_name: &str, body: Bo
     let Ok(mut f) = tokio::fs::File::create(&tmp).await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "create failed"}))).into_response();
     };
-    let mut stream = body.into_data_stream();
+    let mut written: u64 = 0;
+    let mut stream = req.into_body().into_data_stream();
     while let Some(chunk) = stream.next().await {
-        let Ok(bytes) = chunk else {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return (StatusCode::BAD_REQUEST, Json(json!({"error": "stream error"}))).into_response();
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(
+                    "devsock upload from {ip} raw stream error on {name} after {written} bytes: {e}"
+                );
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return (StatusCode::BAD_REQUEST, Json(json!({"error": "stream error"}))).into_response();
+            }
         };
         if f.write_all(&bytes).await.is_err() {
             let _ = tokio::fs::remove_file(&tmp).await;
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "write failed"}))).into_response();
         }
+        written += bytes.len() as u64;
     }
     let _ = f.flush().await;
     drop(f);
     if tokio::fs::rename(&tmp, &dest).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": "rename failed"}))).into_response();
     }
+    tracing::info!("devsock upload ok: {name} ({written} bytes) from {ip}");
     Json(json!({"ok": true, "filename": name})).into_response()
 }
 
@@ -877,14 +1029,146 @@ fn nz(v: f64, def: f64) -> f64 {
     if v == 0.0 { def } else { v }
 }
 
+fn slot_ids(name: &str) -> Option<(u8, usize)> {
+    let (unit, letter) = parse_slot(name)?;
+    let mat = "ABCD".find(letter)?;
+    Some((unit, mat))
+}
+
+fn format_material_entry(
+    id: usize,
+    vendor_raw: &str,
+    typ: &str,
+    code: &str,
+    color_raw: &str,
+    loaded: bool,
+) -> Value {
+    let rfid = if code.len() == 6 && code.starts_with('0') {
+        &code[1..]
+    } else {
+        ""
+    };
+    let color = if color_raw.starts_with('#') && color_raw.len() == 7 {
+        format!("#0{}", &color_raw[1..])
+    } else {
+        String::new()
+    };
+    let vendor = if vendor_raw == "-1" || vendor_raw == "None" {
+        ""
+    } else {
+        vendor_raw
+    };
+    json!({
+        "id": id,
+        "vendor": vendor,
+        "type": typ,
+        "name": typ,
+        "rfid": rfid,
+        "color": color,
+        "minTemp": 0,
+        "maxTemp": 0,
+        "pressure": 0,
+        "percent": 0,
+        "selected": 0,
+        "editStatus": 0,
+        "state": if loaded { 1 } else { 0 },
+    })
+}
+
 fn boxs_info(sn: &PrinterSnapshot) -> Value {
     let view = CfsView::from_snapshot(sn);
+    let mut boxes = Vec::new();
+    if let Some(rack) = &view.rack {
+        let code = rack.material_code.as_str();
+        let loaded = !code.is_empty() && code != "-1" && code != "None";
+        let typ = generic_name(code).unwrap_or("");
+        boxes.push(json!({
+            "id": 0,
+            "type": 1,
+            "materials": [format_material_entry(0, &rack.vendor, typ, code, &rack.color, loaded)],
+        }));
+    }
+    for u in &view.units {
+        if !u.connected {
+            continue;
+        }
+        let mut mats = Vec::with_capacity(u.slots.len());
+        for (i, sl) in u.slots.iter().enumerate() {
+            let typ = if !sl.material_type.is_empty() {
+                sl.material_type.as_str()
+            } else {
+                generic_name(&sl.material_code).unwrap_or("")
+            };
+            mats.push(format_material_entry(
+                i,
+                &sl.vendor,
+                typ,
+                &sl.material_code,
+                &sl.color,
+                sl.loaded,
+            ));
+        }
+        boxes.push(json!({
+            "id": u.id,
+            "type": 0,
+            "materialBoxName": format!("CFS{}", u.id),
+            "sn": "",
+            "temp": u.temp_c,
+            "humidity": u.humidity,
+            "state": 1,
+            "materials": mats,
+        }));
+    }
+
+    let mut logical: Vec<&String> = view.map.keys().collect();
+    logical.sort();
+    let mut color_match = Vec::new();
+    for k in logical {
+        if parse_slot(k).is_none() {
+            continue;
+        }
+        if let Some((box_id, mat_id)) = view.map.get(k).and_then(|v| slot_ids(v)) {
+            color_match.push(json!({
+                "id": k,
+                "boxId": box_id,
+                "materialId": mat_id,
+            }));
+        }
+    }
+
+    let mut same_material = Vec::new();
+    if let Some(rows) = sn.get("box", "same_material").and_then(|v| v.as_array()) {
+        for r in rows {
+            let Some(row) = r.as_array() else { continue };
+            if row.len() < 4 {
+                continue;
+            }
+            let mut slots = Vec::new();
+            if let Some(names) = row[2].as_array() {
+                for n in names {
+                    let s = as_string(Some(n));
+                    if let Some((box_id, mat_id)) = slot_ids(&s) {
+                        slots.push(json!({
+                            "boxId": box_id,
+                            "materialId": mat_id,
+                        }));
+                    }
+                }
+            }
+            same_material.push(json!([
+                as_string(Some(&row[0])),
+                as_string(Some(&row[1])),
+                slots,
+                as_string(Some(&row[3])),
+            ]));
+        }
+    }
+
     json!({
-        "present": view.present,
         "enable": view.enable,
-        "autoRefill": view.auto_refill,
-        "map": view.map,
-        "units": view.units,
+        "colorMatch": color_match,
+        "same_material": same_material,
+        "materialBoxs": boxes,
     })
 }
 
@@ -912,4 +1196,192 @@ fn temp_control_val(v: &Value) -> Result<i64> {
         return Ok(f as i64);
     }
     bail!("temperature value not understood: {v}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k2_proto::printer::StateStore;
+
+    #[test]
+    fn boxs_info_matches_creality_wire_format() {
+        let store = StateStore::new();
+        let data = json!({
+            "filament_rack": {
+                "material_type": "000001",
+                "color_value": "0ffffff",
+                "vender": "-1"
+            },
+            "box": {
+                "state": "connect",
+                "enable": 1,
+                "auto_refill": 1,
+                "map": { "T1A": "T1A", "T1B": "T1B", "T1C": "T1C", "T1D": "T1D" },
+                "same_material": [["006001", "0ff1e1e", ["T1A"], "PETG"]],
+                "T1": {
+                    "state": "connect",
+                    "temperature": 21.0,
+                    "dry_and_humidity": 38.0,
+                    "material_type": ["006001", "006002", "000003", "009001"],
+                    "color_value": ["0ff1e1e", "03ddf57", "0e8eef5", "0ffffff"],
+                    "vender": ["unknown", "unknown", "Generic", "unknown"],
+                    "remain_len": ["0", "0", "0", "0"]
+                },
+                "T2": {
+                    "state": "disconnect"
+                }
+            }
+        });
+        store.merge(data.as_object().unwrap());
+        let out = boxs_info(&store.snapshot());
+        assert_eq!(out["enable"], 1);
+        let boxes = out["materialBoxs"].as_array().unwrap();
+        assert_eq!(boxes.len(), 2); // rack (0) + connected CFS1 (1); disconnected CFS2 omitted
+        assert_eq!(boxes[0]["id"], 0);
+        assert_eq!(boxes[0]["type"], 1);
+        assert_eq!(boxes[1]["id"], 1);
+        assert_eq!(boxes[1]["type"], 0);
+        assert_eq!(boxes[1]["materialBoxName"], "CFS1");
+        assert_eq!(boxes[1]["state"], 1);
+        let mats = boxes[1]["materials"].as_array().unwrap();
+        assert_eq!(mats.len(), 4);
+        assert_eq!(mats[0]["color"], "#0ff1e1e");
+        assert_eq!(mats[0]["rfid"], "06001");
+        assert_eq!(mats[0]["type"], "PETG");
+        assert_eq!(mats[2]["color"], "#0e8eef5");
+        assert_eq!(mats[2]["rfid"], "00003");
+        assert_eq!(mats[2]["type"], "PETG");
+        let cm = out["colorMatch"].as_array().unwrap();
+        assert_eq!(cm.len(), 4);
+        assert_eq!(cm[0], json!({"id": "T1A", "boxId": 1, "materialId": 0}));
+    }
+
+    struct DummyBackend;
+    impl DevBackend for DummyBackend {
+        fn snapshot(&self) -> PrinterSnapshot {
+            StateStore::new().snapshot()
+        }
+        fn prep_json(&self) -> Option<Value> { None }
+        fn active_fault_json(&self) -> Option<Value> { None }
+        fn script(&self, _g: String) -> BoxFuture<'static, Result<()>> { Box::pin(async { Ok(()) }) }
+        fn moonraker_call(&self, _m: String, _p: Option<Value>) -> BoxFuture<'static, Result<Value>> {
+            Box::pin(async { Ok(Value::Null) })
+        }
+        fn print_cancel(&self) -> BoxFuture<'static, Result<Value>> { Box::pin(async { Ok(Value::Null) }) }
+        fn print_resume(&self) -> BoxFuture<'static, Result<Value>> { Box::pin(async { Ok(Value::Null) }) }
+        fn modify_material(&self, _b: i32, _s: char, _m: String, _c: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn cfs_action(&self, _b: i32, _s: char, _a: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn light(&self, _l: f64, _r: Option<u64>) {}
+        fn confirm(&self, _a: String, _f: String, _j: BoxFuture<'static, Result<()>>) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn start_print(&self, _f: String, _m: HashMap<String, String>, _from: String) -> BoxFuture<'static, Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn identity(&self) -> (String, String) { ("K2".into(), "0.2.0".into()) }
+    }
+
+    #[tokio::test]
+    async fn multipart_upload_strips_boundary_and_headers() {
+        let dir = std::env::temp_dir().join(format!("k2core-upload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DevSockConfig {
+            allow_upload: true,
+            ..Default::default()
+        };
+        let srv = DevServer::new(cfg, PrintConfig::default(), dir.to_string_lossy().into(), Arc::new(DummyBackend));
+        let boundary = "------------------------78c1aeef8c07e3e4";
+        let payload = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"frame_test.gcode\"\r\nContent-Type: application/octet-stream\r\n\r\n; HEADER_BLOCK_START\nG28\n; gcode_lines = 2\n\r\n--{boundary}--\r\n"
+        );
+        let req = Request::builder()
+            .method("POST")
+            .uri("/upload")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(payload))
+            .unwrap();
+        let resp = handle_upload(srv, "192.168.13.50".parse().unwrap(), None, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let saved = std::fs::read_to_string(dir.join("frame_test.gcode")).unwrap();
+        assert!(saved.starts_with("; HEADER_BLOCK_START\n"), "got: {saved:?}");
+        assert!(!saved.contains("Content-Disposition"), "got: {saved:?}");
+        assert!(!saved.contains(boundary), "got: {saved:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn multipart_upload_exceeding_2mib_succeeds_through_router() {
+        use tokio::io::AsyncReadExt;
+
+        let dir = std::env::temp_dir().join(format!("k2core-big-upload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = DevSockConfig {
+            allow_upload: true,
+            ..Default::default()
+        };
+        let srv = DevServer::new(
+            cfg,
+            PrintConfig::default(),
+            dir.to_string_lossy().into(),
+            Arc::new(DummyBackend),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = srv.http_router();
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        let prefix = b"; HEADER_BLOCK_START\n";
+        let target_len = 3 * 1024 * 1024;
+        let mut gcode = Vec::with_capacity(target_len);
+        gcode.extend_from_slice(prefix);
+        gcode.resize(target_len, b'G');
+
+        let boundary = "------------------------1f7007941ee69c2e";
+        let part_hdr = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big_frame.gcode\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        let part_end = format!("\r\n--{boundary}--\r\n");
+        let content_len = part_hdr.len() + gcode.len() + part_end.len();
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let http_hdr = format!(
+            "POST /upload/big_frame.gcode HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {content_len}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(http_hdr.as_bytes()).await.unwrap();
+        stream.write_all(part_hdr.as_bytes()).await.unwrap();
+        stream.write_all(&gcode).await.unwrap();
+        stream.write_all(part_end.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+
+        let mut resp = Vec::new();
+        stream.read_to_end(&mut resp).await.unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(
+            resp_str.starts_with("HTTP/1.1 200 OK"),
+            "unexpected response: {}",
+            &resp_str[..resp_str.len().min(300)]
+        );
+        let saved = std::fs::read(dir.join("big_frame.gcode")).unwrap();
+        assert_eq!(saved.len(), target_len);
+        assert!(saved.starts_with(prefix));
+        assert!(!saved.ends_with(b"--\r\n"));
+
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

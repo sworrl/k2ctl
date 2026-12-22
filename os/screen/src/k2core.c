@@ -34,6 +34,16 @@ static void apply_cfs(printer_t *p, const cJSON *cfs)
     if (!cJSON_IsObject(cfs) || !jbool(cfs, "present", true)) return;
     p->nbox = 0;
     p->cfs_connected = false;
+    memset(p->cfs_map, 0, sizeof p->cfs_map);
+    const cJSON *tmap = cJSON_GetObjectItemCaseSensitive(cfs, "map");
+    if (cJSON_IsObject(tmap)) {
+        for (int t = 0; t < 16; t++) {
+            char key[8];
+            snprintf(key, sizeof key, "T%d%c", 1 + t / 4, 'A' + (t % 4));
+            const char *v = jstr(tmap, key, NULL);
+            if (v && v[0]) copy_str(p->cfs_map[t], sizeof p->cfs_map[t], v);
+        }
+    }
     const cJSON *u;
     cJSON_ArrayForEach(u, cJSON_GetObjectItemCaseSensitive(cfs, "units")) {
         if (p->nbox >= CFS_MAX_BOX) break;

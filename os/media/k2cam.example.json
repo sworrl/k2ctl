@@ -3,7 +3,7 @@
   "devices": ["/dev/v4l/by-id/main-video0", "/dev/video0"],
   "width": 1280,
   "height": 720,
-  "fps": 15,
+  "fps": 30,
 
   "rtsp": ":8554",
   "rtsp_udp_rtp": ":8556",

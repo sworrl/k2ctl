@@ -333,8 +333,10 @@ toolpath_t *tp_parse_end(gparse_t *g)
     tp->bytes = g->pos;
     if (g->bbset) memcpy(tp->bbox, g->bb, sizeof tp->bbox);
     else if (g->bballset) memcpy(tp->bbox, g->bball, sizeof tp->bbox);
-    tp->ntool_color = parse_colors(g->fil_colors, tp->tool_color, TP_MAX_TOOLS);
-    if (!tp->ntool_color) tp->ntool_color = parse_colors(g->ext_colors, tp->tool_color, TP_MAX_TOOLS);
+    tp->ngcode_color = parse_colors(g->fil_colors, tp->gcode_color, TP_MAX_TOOLS);
+    if (!tp->ngcode_color) tp->ngcode_color = parse_colors(g->ext_colors, tp->gcode_color, TP_MAX_TOOLS);
+    memcpy(tp->tool_color, tp->gcode_color, sizeof tp->tool_color);
+    tp->ntool_color = tp->ngcode_color;
     free(g);
     return tp;
 }

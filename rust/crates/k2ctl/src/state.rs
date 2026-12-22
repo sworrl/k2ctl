@@ -191,7 +191,7 @@ impl Default for Status {
             printer: PrinterInfo {
                 hostname: "k2".into(),
                 name: "Creality K2".into(),
-                model: "K2 Plus".into(),
+                model: "Creality K2".into(),
                 state: "offline".into(),
                 raw_state: 0,
                 connected: false,
@@ -231,6 +231,69 @@ impl Default for Status {
             },
             updated_at: Utc::now().to_rfc3339(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct K2CoreSnapshot {
+    pub connected: bool,
+    pub light_off_s: Option<i64>,
+    pub light_value: Option<f64>,
+    pub faults: i32,
+    pub fault_msg: String,
+}
+
+impl K2CoreSnapshot {
+    pub fn from_status_json(v: &Value) -> Self {
+        let light = v.get("light");
+        let light_off_s = light
+            .and_then(|l| l.get("idle_off_s"))
+            .and_then(|x| x.as_i64());
+        let light_value = light.and_then(|l| l.get("value")).and_then(|x| x.as_f64());
+        let mut faults = 0i32;
+        let mut fault_msg = String::new();
+        if let Some(arr) = v.get("faults").and_then(|f| f.as_array()) {
+            for item in arr {
+                if item
+                    .get("acknowledged")
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                faults += 1;
+                if fault_msg.is_empty() {
+                    if let Some(msg) = item.get("message").and_then(|m| m.as_str()) {
+                        fault_msg = msg.to_string();
+                    }
+                }
+            }
+        }
+        Self {
+            connected: true,
+            light_off_s,
+            light_value,
+            faults,
+            fault_msg,
+        }
+    }
+}
+
+pub fn apply_k2core_overlay(status: &mut Status, core: &K2CoreSnapshot) {
+    status.sources.insert("k2core".into(), core.connected);
+    status.sources.insert("cxws".into(), core.connected);
+    if !core.connected {
+        return;
+    }
+    status.stage.light_off_s = core.light_off_s;
+    status.stage.faults = core.faults;
+    if status.stage.fault.is_empty() && !core.fault_msg.is_empty() {
+        status.stage.fault = core.fault_msg.clone();
+    }
+    if let Some(v) = core.light_value {
+        let on = v > 0.01;
+        status.light = on;
+        status.stage.light = on;
     }
 }
 
@@ -433,12 +496,14 @@ pub fn build_status(
     let mut sources = HashMap::new();
     sources.insert("moonraker".into(), connected);
     sources.insert("klipper".into(), klippy_state == "ready");
+    sources.insert("cxws".into(), false);
+    sources.insert("k2core".into(), false);
 
     let mut status = Status {
         printer: PrinterInfo {
             hostname: "k2".into(),
             name: "Creality K2".into(),
-            model: "K2 Plus".into(),
+            model: "Creality K2".into(),
             state: print_state.clone(),
             raw_state: 0,
             connected,
@@ -514,8 +579,12 @@ fn build_cfs_status(
             let mut min_temp = 0;
             let mut max_temp = 0;
             let mut pressure = 0.0;
+            let mut colors = Vec::new();
 
             if let Some(ov) = bays.get(box_id, slot_idx) {
+                if !ov.colors.is_empty() {
+                    colors = ov.colors.clone();
+                }
                 if !ov.profile.is_empty() {
                     if let Some(p) = catalog.get(&ov.profile) {
                         vendor = p.vendor;
@@ -534,6 +603,9 @@ fn build_cfs_status(
             }
             if !color.is_empty() && !color.starts_with('#') {
                 color = format!("#{color}");
+            }
+            if colors.is_empty() && !color.is_empty() {
+                colors.push(color.clone());
             }
             if mat_type.is_empty() && s.loaded {
                 mat_type = "PLA".into();
@@ -555,7 +627,7 @@ fn build_cfs_status(
                 material_type: mat_type,
                 name: mat_name,
                 color,
-                colors: Vec::new(),
+                colors,
                 rfid,
                 min_temp,
                 max_temp,

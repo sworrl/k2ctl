@@ -36,12 +36,17 @@ start_service() {
     for i in $(seq 1 60); do [ -d "$OPENK2_DIR" ] && break; sleep 2; done
     resolve_openk2_bin
     [ -x "$OPENK2_BIN/openk2" ] || { echo "openk2: $OPENK2_BIN/openk2 not found" >&2; return 1; }
+    "$OPENK2_BIN/openk2" heal >/tmp/openk2-heal.log 2>&1 || true
     mode=stock
     [ -f "$OPENK2_DIR/state/mode" ] && read -r mode < "$OPENK2_DIR/state/mode"
     [ "$mode" = open ] || return 0
 
     # No-cloud routes and iptables, sweep of stray stock daemons, Wi-Fi, boot animation end.
     "$OPENK2_BIN/openk2" boot
+
+    # Ensure the Goodix touchscreen input and LCD panel are enabled after reboot/firmware update.
+    [ -w /sys/class/input/input0/enable ] && echo 1 > /sys/class/input/input0/enable 2>/dev/null || true
+    [ -x /usr/bin/screen.sh ] && /usr/bin/screen.sh on >/dev/null 2>&1 || true
 
     OPENK2_K2CORE_ARGS="" OPENK2_K2SCREEN_ARGS="" OPENK2_K2CAM_ARGS=""
     [ -f "$OPENK2_DIR/etc/openk2.conf" ] && . "$OPENK2_DIR/etc/openk2.conf"

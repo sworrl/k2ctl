@@ -4,10 +4,13 @@
 #include "ui.h"
 #include "hal.h"
 #include "k2core.h"
+#include "k2ctl.h"
 #include "fx.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 typedef struct {
@@ -32,7 +35,10 @@ static const scr_def_t SCREENS[SCR_COUNT] = {
 };
 
 static lv_obj_t *root, *content, *pages[SCR_COUNT], *navbtn[SCR_COUNT];
-static lv_obj_t *sb_title, *sb_pill, *sb_msg, *sb_hot, *sb_moon, *sb_k2, *sb_clock, *toast;
+static lv_obj_t *sb_mark, *sb_icon, *sb_title, *sb_pill, *sb_msg, *sb_hot, *sb_moon, *sb_k2, *sb_clock, *toast;
+static char sb_model_key[16];
+static struct { char key[24]; lv_image_dsc_t *img; } sb_icons[4];
+static int n_sb_icons;
 static scr_id_t cur = SCR_HOME;
 static lv_timer_t *tick;
 static lv_timer_t *toast_timer;
@@ -43,6 +49,56 @@ scr_id_t ui_current(void) { return cur; }
 // ---- status bar ----
 static void fault_cb(lv_event_t *e) { k2core_faults_dialog(); }
 static void hot_cb(lv_event_t *e) { ui_show(SCR_NOZZLE); }
+
+static const char *model_icon_key(const char *model)
+{
+    if (!model || !model[0]) return "k2";
+    if (strcasestr(model, "plus") || strcasestr(model, "f008")) return "k2-plus";
+    if (strcasestr(model, "pro") || strcasestr(model, "f012")) return "k2-pro";
+    return "k2";
+}
+
+static lv_image_dsc_t *load_brand_icon(const char *name)
+{
+    for (int i = 0; i < n_sb_icons; i++)
+        if (!strcmp(sb_icons[i].key, name)) return sb_icons[i].img;
+    lv_image_dsc_t *img = NULL;
+    char path[320];
+    snprintf(path, sizeof path, "%s/brand/%s.png", g_set.assets, name);
+    FILE *f = fopen(path, "rb");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        unsigned char *buf = len > 0 && len < (1 << 20) ? malloc((size_t)len) : NULL;
+        if (buf && fread(buf, 1, (size_t)len, f) == (size_t)len)
+            img = png_to_dsc(buf, (size_t)len, 30, 30);
+        free(buf);
+        fclose(f);
+    }
+    if (n_sb_icons < 4) {
+        copy_str(sb_icons[n_sb_icons].key, sizeof sb_icons[n_sb_icons].key, name);
+        sb_icons[n_sb_icons].img = img;
+        n_sb_icons++;
+    }
+    return img;
+}
+
+static void apply_brand_icon(const char *key)
+{
+    char file[32];
+    snprintf(file, sizeof file, "%s-32", key);
+    lv_image_dsc_t *img = load_brand_icon(file);
+    if (!img) img = load_brand_icon("k2ctl-icon-32");
+    if (img && sb_icon) {
+        lv_image_set_src(sb_icon, img);
+        vis(sb_icon, true);
+        if (sb_mark) vis(sb_mark, false);
+    } else {
+        if (sb_icon) vis(sb_icon, false);
+        if (sb_mark) vis(sb_mark, true);
+    }
+}
 
 static void build_statusbar(void)
 {
@@ -55,16 +111,24 @@ static void build_statusbar(void)
     lv_obj_set_flex_align(sb, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(sb, 10, 0);
 
-    // app mark: small rounded square in the spectrum colors
-    lv_obj_t *mark = mk_box(sb);
-    lv_obj_set_size(mark, 26, 26);
-    lv_obj_set_style_radius(mark, 7, 0);
-    lv_obj_set_style_bg_opa(mark, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(mark, lv_color_hex(C_ACCENT), 0);
-    lv_obj_set_style_bg_grad_color(mark, lv_color_hex(C_SPEC5), 0);
-    lv_obj_set_style_bg_grad_dir(mark, LV_GRAD_DIR_VER, 0);
-    lv_obj_t *k = mk_label(mark, F12, C_BG_DEEP, "K2");
+    // bespoke model icon from share/brand/<model>-32.png (fallback to rounded spectrum badge)
+    sb_icon = lv_image_create(sb);
+    lv_obj_set_size(sb_icon, 30, 30);
+    lv_obj_add_flag(sb_icon, LV_OBJ_FLAG_HIDDEN);
+
+    sb_mark = mk_box(sb);
+    lv_obj_set_size(sb_mark, 26, 26);
+    lv_obj_set_style_radius(sb_mark, 7, 0);
+    lv_obj_set_style_bg_opa(sb_mark, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(sb_mark, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_bg_grad_color(sb_mark, lv_color_hex(C_SPEC5), 0);
+    lv_obj_set_style_bg_grad_dir(sb_mark, LV_GRAD_DIR_VER, 0);
+    lv_obj_t *k = mk_label(sb_mark, F12, C_BG_DEEP, "K2");
     lv_obj_center(k);
+
+    sb_model_key[0] = 0;
+    apply_brand_icon("k2");
+    copy_str(sb_model_key, sizeof sb_model_key, "k2");
 
     sb_title = mk_label(sb, F20, C_TEXT, "Creality K2");
     sb_pill = mk_pill(sb);
@@ -107,6 +171,12 @@ static void build_statusbar(void)
 static void update_statusbar(const printer_t *p)
 {
     const char *st = !p->moon_up ? "offline" : strcmp(p->klippy, "ready") ? p->klippy : p->pstate;
+    const char *mkey = model_icon_key(p->model);
+    if (strcmp(mkey, sb_model_key)) {
+        copy_str(sb_model_key, sizeof sb_model_key, mkey);
+        apply_brand_icon(mkey);
+    }
+    if (p->model[0]) lbl_set(sb_title, p->model);
     pill_set(sb_pill, st);
     dot_set(sb_moon, p->moon_up);
     dot_set(sb_k2, p->k2ctl_up);

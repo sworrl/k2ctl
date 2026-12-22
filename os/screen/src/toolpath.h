@@ -25,6 +25,8 @@ typedef struct {
     uint32_t *lstart;         // first segment of each layer
     uint32_t nl, lcap;
     float bbox[6];            // x0 y0 z0 x1 y1 z1 of the model (purge lines left out)
+    uint32_t gcode_color[TP_MAX_TOOLS];
+    int ngcode_color;
     uint32_t tool_color[TP_MAX_TOOLS];
     int ntool_color;
     char type_name[TP_MAX_TYPES][28];

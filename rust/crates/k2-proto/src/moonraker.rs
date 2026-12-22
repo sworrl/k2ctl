@@ -353,6 +353,25 @@ impl MoonrakerClient {
         self.call_inner(method, params, false, timeout).await
     }
 
+    pub async fn call_extension(
+        &self,
+        agent: &str,
+        method: &str,
+        arguments: Value,
+        timeout: Duration,
+    ) -> Result<Value> {
+        self.call(
+            "server.extensions.request",
+            Some(json!({
+                "agent": agent,
+                "method": method,
+                "arguments": arguments,
+            })),
+            timeout,
+        )
+        .await
+    }
+
     async fn call_inner(&self, method: &str, params: Option<Value>, during_handshake: bool, timeout: Duration) -> Result<Value> {
         if !during_handshake && !self.is_connected() {
             return Err(anyhow!("moonraker not connected"));

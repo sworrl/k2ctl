@@ -99,6 +99,7 @@ typedef struct {
 typedef struct {
     // Moonraker link and Klipper state
     bool moon_up;            // websocket connected
+    char model[32];          // e.g. "Creality K2", "Creality K2 Pro", "Creality K2 Plus"
     char klippy[16];         // ready, startup, shutdown, error, disconnected
     char klippy_msg[160];
     // temperatures
@@ -141,6 +142,7 @@ typedef struct {
     bool cfs_connected;
     char cfs_source[16];     // "k2ctl" or "k2core"
     char cfs_active[8];
+    char cfs_map[16][8];     // virtual T1A..T4D (0..15) -> physical slot label (e.g. "T1B")
     int nbox;
     cfs_box_t box[CFS_MAX_BOX];
     // the filament path, straight from Klipper (moon.c): the toolhead's runout switch, the
